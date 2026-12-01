@@ -275,6 +275,49 @@ button:focus-visible {
   outline-offset: 2px;
 }
 
+.input-with-prefix {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  min-height: 44px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background-color: var(--bg);
+  overflow: hidden;
+}
+
+.input-with-prefix:focus-within {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.input-prefix {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 11px;
+  background-color: var(--bg-elevated);
+  color: var(--text-muted);
+  border-right: 1px solid var(--border);
+  font-weight: 700;
+  font-size: 0.95rem;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.input-with-prefix input {
+  border: none;
+  border-radius: 0;
+  background-color: transparent;
+  min-height: 42px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.input-with-prefix input:focus {
+  outline: none;
+}
+
 .checkbox-row {
   display: flex;
   align-items: center;
@@ -418,6 +461,19 @@ button:focus-visible {
   font-size: 0.88rem;
   line-height: 1.5;
   margin-bottom: 12px;
+}
+
+.wa-image-preview-wrap {
+  margin-bottom: 12px;
+}
+
+.wa-image-preview {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
 }
 
 /* Historial y Tablas responsivas */
@@ -672,6 +728,104 @@ th {
   margin-bottom: 12px;
   border: 1px solid var(--warning);
   background-color: var(--warning-bg);
+  color: var(--warning);
+}
+
+/* Lista desagregada de Semanas pendientes (Mobile-First) */
+.pendientes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pendiente-card {
+  display: block;
+  width: 100%;
+  text-align: left;
+  font-family: inherit;
+  color: var(--text);
+  background-color: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px;
+  min-height: 44px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.08s ease;
+}
+
+.pendiente-card:hover {
+  border-color: var(--primary);
+}
+
+.pendiente-card:active {
+  transform: scale(0.99);
+}
+
+.pendiente-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.pendiente-card-title {
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.pendiente-card-total {
+  font-size: 1.04rem;
+  font-weight: 800;
+  color: var(--primary);
+}
+
+.pendiente-card-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.84rem;
+  line-height: 1.4;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.pendiente-card-line {
+  margin: 0;
+}
+
+.pendiente-card-bono {
+  color: var(--warning);
+  font-weight: 600;
+}
+
+.pendientes-bonos-section {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+
+.pendientes-subtitle {
+  margin: 0 0 8px;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--warning);
+}
+
+.pendiente-bono-card {
+  border-color: var(--warning);
+  background-color: var(--warning-bg);
+}
+
+.pendiente-bono-card .pendiente-card-header {
+  margin-bottom: 2px;
+}
+
+.pendiente-bono-amount {
+  font-size: 1.02rem;
+  font-weight: 800;
   color: var(--warning);
 }
 

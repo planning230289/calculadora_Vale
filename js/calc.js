@@ -218,7 +218,7 @@ export function liquidarSemana(semana, config, escalas) {
 
 /**
  * Calcula el Aguinaldo (SAC) para un año y semestre (1: Ene-Jun, 2: Jul-Dic).
- * Toma la mayor remuneración mensual (subtotalHoras + bono, sin colectivos) del semestre
+ * Toma la mayor remuneración mensual incluyendo colectivos (totalConColectivos) del semestre
  * y calcula el 50% redondeado hacia arriba al múltiplo de 100.
  * @param {Array} semanas
  * @param {object} config
@@ -245,8 +245,8 @@ export function calcularAguinaldoSAC(semanas, config, escalas, anio, semestre) {
   for (const info of porMes.values()) {
     if (
       !mejorMes ||
-      info.remunerativo > mejorMes.remunerativo ||
-      (info.remunerativo === mejorMes.remunerativo && info.mes > mejorMes.mes)
+      info.totalConColectivos > mejorMes.totalConColectivos ||
+      (info.totalConColectivos === mejorMes.totalConColectivos && info.mes > mejorMes.mes)
     ) {
       mejorMes = info;
     }
@@ -254,7 +254,7 @@ export function calcularAguinaldoSAC(semanas, config, escalas, anio, semestre) {
 
   const remuneracionMaxima = mejorMes ? Math.ceil(mejorMes.remunerativo) : 0;
   const referenciaConColectivos = mejorMes ? Math.ceil(mejorMes.totalConColectivos) : 0;
-  const aguinaldoExacto = mejorMes ? Number((mejorMes.remunerativo / 2).toFixed(2)) : 0;
+  const aguinaldoExacto = mejorMes ? Number((referenciaConColectivos / 2).toFixed(2)) : 0;
   const aguinaldoRedondeado = redondearMultiplo100(aguinaldoExacto);
 
   return {

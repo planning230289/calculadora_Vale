@@ -12,6 +12,11 @@ import {
   redondearMultiplo100
 } from "../js/calc.js";
 import { validateAndNormalizePayload } from "../js/storage.js";
+import {
+  formatEditableNumber,
+  formatInputCurrency,
+  parseFormattedNumber
+} from "../js/format.js";
 
 test("calcularAniosAntiguedad respeta aniversario exacto (mes, dia)", () => {
   assert.equal(calcularAniosAntiguedad("2022-04-10", "2026-04-09"), 3);
@@ -134,7 +139,7 @@ test("validateAndNormalizePayload acepta numeroSemana, semana 6 (2024-04-S6) y r
   assert.equal(norm.semanas[0].bono, 0);
 });
 
-test("calcularAguinaldoSAC toma la mayor remuneracion mensual sin colectivos y calcula 50% redondeado", () => {
+test("calcularAguinaldoSAC toma la mayor remuneracion mensual con colectivos y calcula 50% redondeado", () => {
   const config = { fechaIngreso: "2022-03-15", antiguedadAnualPct: 1 };
   const escalas = [{ fechaVigencia: "2026-01-01", basicoHora: 4500, colectivoUnitario: 1200 }];
   // valorHoraTotal = ceil(4500 * 1.04) = 4680
@@ -143,11 +148,12 @@ test("calcularAguinaldoSAC toma la mayor remuneracion mensual sin colectivos y c
     { anio: 2026, mes: 9, semanaNro: 1, fechaInicio: "2026-09-07", horas: 20, diasColectivo: 2, bono: 5000 }
   ];
   const sac = calcularAguinaldoSAC(semanas, config, escalas, 2026, 2);
-  // Mes 9 remunerativo: 4680 * 20 + 5000 = 98600; 50% = 49300
+  // Mes 9 con colectivos: 4680 * 20 + 1200 * 2 + 5000 = 101000; 50% = 50500
   assert.equal(sac.mejorMes, 9);
   assert.equal(sac.remuneracionMaxima, 98600);
-  assert.equal(sac.aguinaldoExacto, 49300);
-  assert.equal(sac.aguinaldoRedondeado, 49300);
+  assert.equal(sac.referenciaConColectivos, 101000);
+  assert.equal(sac.aguinaldoExacto, 50500);
+  assert.equal(sac.aguinaldoRedondeado, 50500);
 });
 
 test("validateAndNormalizePayload respeta pagado: true cuando pagada no esta presente", () => {
@@ -163,4 +169,29 @@ test("validateAndNormalizePayload respeta pagado: true cuando pagada no esta pre
   const norm = validateAndNormalizePayload(payload);
   assert.equal(norm.semanas[0].pagada, true);
   assert.equal(norm.semanas[1].pagada, false);
+});
+
+test("parseFormattedNumber parsea formato es-AR, estándar y maneja inválidos o negativos", () => {
+  assert.equal(parseFormattedNumber("126.650,50"), 126650.5);
+  assert.equal(parseFormattedNumber("126.650"), 126650);
+  assert.equal(parseFormattedNumber("126650.5"), 126650.5);
+  assert.equal(parseFormattedNumber("0.500"), 0.5);
+  assert.equal(parseFormattedNumber("$ 126.650,00"), 126650);
+  assert.equal(parseFormattedNumber("4.368,00"), 4368);
+  assert.equal(parseFormattedNumber("126650,75"), 126650.75);
+  assert.equal(parseFormattedNumber(4500), 4500);
+  assert.equal(parseFormattedNumber(""), 0);
+  assert.equal(parseFormattedNumber("-1500"), 0);
+  assert.equal(parseFormattedNumber("abc"), 0);
+  assert.equal(parseFormattedNumber(null), 0);
+});
+
+test("formatInputCurrency formatea en es-AR con 2 decimales y respeta allowEmptyZero", () => {
+  assert.equal(formatInputCurrency(126650), "126.650,00");
+  assert.equal(formatInputCurrency("126650.5"), "126.650,50");
+  assert.equal(formatInputCurrency(0), "0,00");
+  assert.equal(formatInputCurrency(0, true), "");
+  assert.equal(formatInputCurrency("", true), "");
+  assert.equal(formatEditableNumber("126.650,50"), "126650,5");
+  assert.equal(formatEditableNumber("0,00", true), "");
 });

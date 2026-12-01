@@ -25,6 +25,12 @@ import {
   validateAndNormalizePayload
 } from "./storage.js";
 import { crearDatosDemo } from "./demo.js";
+import {
+  formatEditableNumber,
+  formatInputCurrency,
+  parseFormattedNumber
+} from "./format.js";
+import { generateReceiptPngBlob } from "./receipt-image.js";
 
 const MESES = [
   "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
@@ -35,12 +41,39 @@ let appState = null;
 let activeTab = "liquidar";
 let toastTimer = null;
 let escalaOficialCache = null;
+let currentWaReceiptData = null;
+let currentWaImageUrl = null;
 
 const $ = (id) => document.getElementById(id);
 
 function formatARS(valor) {
   const num = Number(valor) || 0;
-  return "$ " + num.toLocaleString("es-AR", { maximumFractionDigits: 2 });
+  return "$ " + num.toLocaleString("es-AR", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+}
+
+function bindCurrencyInput(inputEl, { allowEmptyZero = false, onInput = null } = {}) {
+  if (!inputEl) return;
+  inputEl.addEventListener("focus", () => {
+    if (inputEl.value.trim() !== "") {
+      const num = parseFormattedNumber(inputEl.value);
+      inputEl.value = formatEditableNumber(num, allowEmptyZero);
+      inputEl.select();
+    }
+  });
+  inputEl.addEventListener("blur", () => {
+    if (inputEl.value.trim() === "") {
+      inputEl.value = "";
+      return;
+    }
+    const num = parseFormattedNumber(inputEl.value);
+    inputEl.value = formatInputCurrency(num, allowEmptyZero);
+  });
+  if (typeof onInput === "function") {
+    inputEl.addEventListener("input", onInput);
+  }
 }
 
 function formatFechaCorta(fechaISO, fallback = "-") {
@@ -134,7 +167,7 @@ async function prefillWelcomeFromUpacp() {
       prefilled = true;
     }
     if (basInput && !basInput.value) {
-      basInput.value = String(oficial.basicoRedondeado);
+      basInput.value = formatInputCurrency(oficial.basicoRedondeado);
       prefilled = true;
     }
     if (prefilled && hint) {
@@ -257,7 +290,7 @@ function getFormSemanaDraft() {
   const fechaInicio = $("liq-fecha-inicio").value || "";
   const horas = Math.max(0, Number($("liq-horas").value) || 0);
   const diasColectivo = Math.max(0, Number($("liq-colectivos").value) || 0);
-  const bono = Math.max(0, Number($("liq-bono").value) || 0);
+  const bono = parseFormattedNumber($("liq-bono").value);
   const bonoNota = $("liq-bono-nota").value.trim();
   const nota = $("liq-nota").value.trim();
   const id = generarIdSemana(anio, mes, semanaNro);
@@ -292,7 +325,7 @@ function loadSelectedWeekIntoForm() {
     $("liq-fecha-inicio").value = existing.fechaInicio || "";
     $("liq-horas").value = String(existing.horas);
     $("liq-colectivos").value = String(existing.diasColectivo);
-    $("liq-bono").value = existing.bono ? String(existing.bono) : "";
+    $("liq-bono").value = existing.bono ? formatInputCurrency(existing.bono, true) : "";
     $("liq-bono-nota").value = existing.bonoNota || "";
     $("liq-nota").value = existing.nota || "";
   } else {
@@ -344,60 +377,117 @@ function updateLiveBreakdownAndHero() {
   // Calcular TODO lo pendiente (pagada === false) sin cortar por mes calendario
   const pendientes = appState.semanas.filter((s) => !s.pagada);
   let sumaPendiente = 0;
+  let subtotalSemanasSinBonos = 0;
+  let totalHorasAcum = 0;
+  let subtotalHorasAcum = 0;
+  let totalColectivosAcum = 0;
+  let subtotalColectivosAcum = 0;
+  let totalBonosAcum = 0;
 
-  const tbody = $("pendientes-tbody");
-  tbody.textContent = "";
+  const listEl = $("pendientes-list");
+  listEl.textContent = "";
+
+  const bonosSection = $("pendientes-bonos-section");
+  const bonosListEl = $("pendientes-bonos-list");
+  bonosListEl.textContent = "";
+
+  const openWeekForEdit = (sem) => {
+    $("liq-anio").value = String(sem.anio);
+    $("liq-mes").value = String(sem.mes);
+    ensureSemanaOption(sem.semanaNro);
+    loadSelectedWeekIntoForm();
+    $("liq-horas").focus();
+  };
 
   if (pendientes.length === 0) {
-    const tr = document.createElement("tr");
-    const td = document.createElement("td");
-    td.colSpan = 5;
-    td.className = "muted";
-    td.textContent = "No hay semanas pendientes de pago.";
-    tr.appendChild(td);
-    tbody.appendChild(tr);
+    const pEmpty = document.createElement("p");
+    pEmpty.className = "muted";
+    pEmpty.style.margin = "0";
+    pEmpty.textContent = "No hay semanas pendientes de pago.";
+    listEl.appendChild(pEmpty);
   } else {
     for (const sem of pendientes) {
       const res = liquidarSemana(sem, appState.config, appState.escalas);
+      const totalSemanaSinBono = Number((res.totalSemana - res.bono).toFixed(2));
       sumaPendiente += res.totalSemana;
+      subtotalSemanasSinBonos += totalSemanaSinBono;
+      totalHorasAcum += res.horas;
+      subtotalHorasAcum += res.subtotalHoras;
+      totalColectivosAcum += res.diasColectivo;
+      subtotalColectivosAcum += res.totalColectivos;
+      totalBonosAcum += res.bono;
 
-      const tr = document.createElement("tr");
-      tr.style.cursor = "pointer";
-      tr.title = "Tocá para editar esta semana";
-      tr.addEventListener("click", () => {
-        $("liq-anio").value = String(sem.anio);
-        $("liq-mes").value = String(sem.mes);
-        ensureSemanaOption(sem.semanaNro);
-        loadSelectedWeekIntoForm();
-        $("liq-horas").focus();
-      });
-
-      const tdFecha = document.createElement("td");
-      tdFecha.textContent = sem.fechaInicio
+      const fechaLabel = sem.fechaInicio
         ? formatFechaCorta(sem.fechaInicio)
         : `${String(sem.mes).padStart(2, "0")}/S${sem.semanaNro}`;
 
-      const tdValorHora = document.createElement("td");
-      tdValorHora.textContent = formatARS(res.valorHoraTotal);
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "pendiente-card";
+      card.title = "Tocá para editar esta semana";
+      card.addEventListener("click", () => openWeekForEdit(sem));
 
-      const tdHs = document.createElement("td");
-      tdHs.textContent = String(res.horas);
+      const header = document.createElement("div");
+      header.className = "pendiente-card-header";
 
-      const tdCol = document.createElement("td");
-      tdCol.textContent = String(res.diasColectivo);
+      const title = document.createElement("span");
+      title.className = "pendiente-card-title";
+      title.textContent = `${fechaLabel} · Semana ${sem.semanaNro}`;
 
-      const tdTot = document.createElement("td");
-      tdTot.style.fontWeight = "700";
-      tdTot.textContent = formatARS(res.totalSemana);
+      const total = document.createElement("span");
+      total.className = "pendiente-card-total";
+      total.textContent = formatARS(totalSemanaSinBono);
 
-      tr.appendChild(tdFecha);
-      tr.appendChild(tdValorHora);
-      tr.appendChild(tdHs);
-      tr.appendChild(tdCol);
-      tr.appendChild(tdTot);
-      tbody.appendChild(tr);
+      header.appendChild(title);
+      header.appendChild(total);
+
+      const lines = document.createElement("div");
+      lines.className = "pendiente-card-lines";
+
+      const lineHoras = document.createElement("p");
+      lineHoras.className = "pendiente-card-line";
+      lineHoras.textContent =
+        `Básico (${formatARS(res.basicoHora)}) + Antig. (${res.antiguedadPct}% · ${res.aniosAntiguedad} años) = ` +
+        `${formatARS(res.valorHoraTotal)}/h × ${res.horas} hs = ${formatARS(res.subtotalHoras)}`;
+      lines.appendChild(lineHoras);
+
+      const lineCol = document.createElement("p");
+      lineCol.className = "pendiente-card-line";
+      lineCol.textContent =
+        `${res.diasColectivo} col. × ${formatARS(res.colectivoUnitario)} = ${formatARS(res.totalColectivos)}`;
+      lines.appendChild(lineCol);
+
+      card.appendChild(header);
+      card.appendChild(lines);
+      listEl.appendChild(card);
+
+      if (res.bono > 0) {
+        const bonoCard = document.createElement("button");
+        bonoCard.type = "button";
+        bonoCard.className = "pendiente-card pendiente-bono-card";
+        bonoCard.title = "Tocá para editar esta semana";
+        bonoCard.addEventListener("click", () => openWeekForEdit(sem));
+
+        const bonoHeader = document.createElement("div");
+        bonoHeader.className = "pendiente-card-header";
+
+        const bonoTitle = document.createElement("span");
+        bonoTitle.className = "pendiente-card-title";
+        bonoTitle.textContent = `${fechaLabel} · Semana ${sem.semanaNro} · ${res.bonoNota || "Bono extraordinario"}`;
+
+        const bonoAmount = document.createElement("span");
+        bonoAmount.className = "pendiente-bono-amount";
+        bonoAmount.textContent = formatARS(res.bono);
+
+        bonoHeader.appendChild(bonoTitle);
+        bonoHeader.appendChild(bonoAmount);
+        bonoCard.appendChild(bonoHeader);
+        bonosListEl.appendChild(bonoCard);
+      }
     }
   }
+
+  bonosSection.classList.toggle("hidden", totalBonosAcum <= 0);
 
   const totalRedondeado = calcularTotalMensual(sumaPendiente);
 
@@ -416,6 +506,20 @@ function updateLiveBreakdownAndHero() {
   $("hero-total-mensual").textContent = formatARS(totalRedondeado);
   $("hero-suma-semanas").textContent = `Suma exacta: ${formatARS(sumaPendiente)}`;
   $("hero-semanas-count").textContent = rangoTxt;
+
+  $("pendientes-horas-label").textContent = `Total Horas (${totalHorasAcum} hs)`;
+  $("pendientes-total-horas").textContent = formatARS(subtotalHorasAcum);
+  $("pendientes-col-label").textContent = `Total Colectivos (${totalColectivosAcum} col.)`;
+  $("pendientes-total-col").textContent = formatARS(subtotalColectivosAcum);
+  $("pendientes-subtotal-semanas").textContent = formatARS(subtotalSemanasSinBonos);
+
+  const bonosRow = $("pendientes-bonos-row");
+  if (totalBonosAcum > 0) {
+    bonosRow.classList.remove("hidden");
+    $("pendientes-total-bonos").textContent = formatARS(totalBonosAcum);
+  } else {
+    bonosRow.classList.add("hidden");
+  }
 
   $("pendientes-suma-exacta").textContent = formatARS(sumaPendiente);
   $("pendientes-total-redondeado").textContent = formatARS(totalRedondeado);
@@ -491,6 +595,102 @@ function saveSemana() {
   showToast("Semana guardada correctamente");
 }
 
+function buildReceiptData(titulo, subtitulo, semanasList) {
+  let totalHoras = 0;
+  let subtotalHoras = 0;
+  let totalColectivos = 0;
+  let subtotalColectivos = 0;
+  let subtotalSemanas = 0;
+  let totalBonos = 0;
+  let sumaExacta = 0;
+  const filas = [];
+  const bonos = [];
+
+  for (const s of semanasList) {
+    const calc = liquidarSemana(s, appState.config, appState.escalas);
+    const totalSinBono = Number((calc.totalSemana - calc.bono).toFixed(2));
+    const fechaLabel = s.fechaInicio ? formatFechaCorta(s.fechaInicio) : `S${s.semanaNro}`;
+
+    totalHoras += calc.horas;
+    subtotalHoras += calc.subtotalHoras;
+    totalColectivos += calc.diasColectivo;
+    subtotalColectivos += calc.totalColectivos;
+    subtotalSemanas += totalSinBono;
+    totalBonos += calc.bono;
+    sumaExacta += calc.totalSemana;
+
+    filas.push({
+      fecha: fechaLabel,
+      valorHora: calc.valorHoraTotal,
+      horas: calc.horas,
+      subtotalHoras: calc.subtotalHoras,
+      colectivos: calc.diasColectivo,
+      subtotalCol: calc.totalColectivos,
+      totalSinBono
+    });
+
+    if (calc.bono > 0) {
+      bonos.push({
+        fecha: fechaLabel,
+        motivo: calc.bonoNota || "Bono extraordinario",
+        monto: calc.bono
+      });
+    }
+  }
+
+  return {
+    titulo,
+    subtitulo,
+    filas,
+    bonos,
+    resumen: {
+      totalHoras,
+      subtotalHoras,
+      totalColectivos,
+      subtotalColectivos,
+      subtotalSemanas,
+      totalBonos,
+      sumaExacta,
+      totalRedondeado: calcularTotalMensual(sumaExacta)
+    }
+  };
+}
+
+async function updateWaImagePreview() {
+  const wrap = $("wa-image-preview-wrap");
+  const img = $("wa-image-preview");
+  const btnShare = $("btn-share-wa");
+  const btnDownload = $("btn-download-wa-img");
+
+  if (!currentWaReceiptData) {
+    if (currentWaImageUrl) {
+      URL.revokeObjectURL(currentWaImageUrl);
+      currentWaImageUrl = null;
+    }
+    img.removeAttribute("src");
+    wrap.classList.add("hidden");
+    btnShare.disabled = true;
+    btnDownload.disabled = true;
+    return;
+  }
+
+  btnShare.disabled = false;
+  btnDownload.disabled = false;
+
+  try {
+    const blob = await generateReceiptPngBlob(currentWaReceiptData);
+    if (currentWaImageUrl) {
+      URL.revokeObjectURL(currentWaImageUrl);
+    }
+    currentWaImageUrl = URL.createObjectURL(blob);
+    img.src = currentWaImageUrl;
+    wrap.classList.remove("hidden");
+  } catch (err) {
+    console.error("[whatsapp] Error al generar vista previa PNG:", err);
+    wrap.classList.add("hidden");
+  }
+}
+
 function renderWhatsApp() {
   if (!appState) return;
   const modo = $("wa-modo").value;
@@ -504,19 +704,22 @@ function renderWhatsApp() {
     const pendientes = appState.semanas.filter((s) => !s.pagada);
     if (pendientes.length === 0) {
       $("wa-preview").textContent = "No hay semanas pendientes de pago.";
+      currentWaReceiptData = null;
+      updateWaImagePreview();
       return;
     }
     let suma = 0;
-    let sumaBonos = 0;
+    const bonosDetalle = [];
     const detalle = pendientes.map((s) => {
       const calc = liquidarSemana(s, appState.config, appState.escalas);
+      const totalSinBono = Number((calc.totalSemana - calc.bono).toFixed(2));
       suma += calc.totalSemana;
-      sumaBonos += calc.bono;
       const fechaTxt = s.fechaInicio ? formatFechaCorta(s.fechaInicio) : `Sem ${s.semanaNro}`;
-      const bonoStr = calc.bono > 0
-        ? ` + bono ${formatARS(calc.bono)}${calc.bonoNota ? ` (${calc.bonoNota})` : ""}`
-        : "";
-      return `- ${fechaTxt}: ${calc.horas} hs + ${calc.diasColectivo} col.${bonoStr} = ${formatARS(calc.totalSemana)}`;
+      if (calc.bono > 0) {
+        const motivo = calc.bonoNota || "Bono extraordinario";
+        bonosDetalle.push(`- ${fechaTxt}: ${formatARS(calc.bono)} (${motivo.toUpperCase()})`);
+      }
+      return `- ${fechaTxt}: ${calc.horas} hs + ${calc.diasColectivo} col. = ${formatARS(totalSinBono)}`;
     });
     const primera = pendientes[0];
     const ultima = pendientes[pendientes.length - 1];
@@ -526,14 +729,20 @@ function renderWhatsApp() {
     const totalRedondeado = calcularTotalMensual(suma);
 
     const lineas = [
-      `*${appState.config.etiqueta}*`,
-      `Liquidación Pendiente (${rango})`,
+      "Buenas, paso el detalle de pago:",
+      `Periodo: (${rango})`,
       ...detalle,
-      sumaBonos > 0 ? `Bonos incluidos: ${formatARS(sumaBonos)}` : null,
-      `Suma exacta: ${formatARS(suma)}`,
-      `*Total a pagar (redondeo a 100): ${formatARS(totalRedondeado)}*`
-    ].filter(Boolean);
+      ...bonosDetalle,
+      "",
+      `*Total a pagar : ${formatARS(totalRedondeado)}*`
+    ];
     $("wa-preview").textContent = lineas.join("\n");
+    currentWaReceiptData = buildReceiptData(
+      appState.config.etiqueta || "Liquidación Laboral",
+      `Liquidación Pendiente (${rango})`,
+      pendientes
+    );
+    updateWaImagePreview();
     return;
   }
 
@@ -547,6 +756,8 @@ function renderWhatsApp() {
       opt.textContent = "Sin semanas cargadas";
       periodoSelect.appendChild(opt);
       $("wa-preview").textContent = "Todavía no hay semanas guardadas para generar un comprobante.";
+      currentWaReceiptData = null;
+      updateWaImagePreview();
       return;
     }
     for (const s of semanasDesc) {
@@ -574,6 +785,12 @@ function renderWhatsApp() {
       `Estado: ${sel.pagada ? "Pagada" : "Pendiente"}`
     ].filter(Boolean);
     $("wa-preview").textContent = lineas.join("\n");
+    currentWaReceiptData = buildReceiptData(
+      appState.config.etiqueta || "Liquidación Laboral",
+      `Comprobante Semanal · ${MESES[sel.mes - 1]} ${sel.anio} (Sem ${sel.semanaNro})`,
+      [sel]
+    );
+    updateWaImagePreview();
   } else {
     const mesesSet = new Map();
     for (const s of appState.semanas) {
@@ -587,6 +804,8 @@ function renderWhatsApp() {
       opt.textContent = "Sin meses cargados";
       periodoSelect.appendChild(opt);
       $("wa-preview").textContent = "Todavía no hay semanas guardadas para generar un resumen mensual.";
+      currentWaReceiptData = null;
+      updateWaImagePreview();
       return;
     }
     for (const [key, info] of mesesArr) {
@@ -626,29 +845,97 @@ function renderWhatsApp() {
       `Estado: ${mesPagado ? "Pagado" : "Pendiente de pago"}`
     ].filter(Boolean);
     $("wa-preview").textContent = lineas.join("\n");
+    currentWaReceiptData = buildReceiptData(
+      appState.config.etiqueta || "Liquidación Laboral",
+      `Resumen Mensual · ${MESES[chosen.mes - 1]} ${chosen.anio}`,
+      semanasMes
+    );
+    updateWaImagePreview();
   }
+}
+
+function downloadBlobAsFile(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+async function copyTextToClipboard(texto) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    await navigator.clipboard.writeText(texto);
+    return;
+  }
+  const ta = document.createElement("textarea");
+  ta.value = texto;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand("copy");
+  document.body.removeChild(ta);
 }
 
 async function copyWhatsApp() {
   const texto = $("wa-preview").textContent;
   if (!texto) return;
   try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(texto);
-    } else {
-      const ta = document.createElement("textarea");
-      ta.value = texto;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      document.body.removeChild(ta);
-    }
+    await copyTextToClipboard(texto);
     showToast("Comprobante copiado para WhatsApp");
   } catch (err) {
     console.error("[whatsapp] Error al copiar:", err);
     showToast("No se pudo copiar automáticamente");
+  }
+}
+
+async function downloadWaImage() {
+  if (!currentWaReceiptData) return;
+  try {
+    const blob = await generateReceiptPngBlob(currentWaReceiptData);
+    downloadBlobAsFile(blob, `detalle-pago-${hoyISO()}.png`);
+    showToast("Imagen PNG descargada");
+  } catch (err) {
+    console.error("[whatsapp] Error al descargar PNG:", err);
+    showToast("No se pudo generar la imagen PNG");
+  }
+}
+
+async function shareWhatsAppWithImage() {
+  const texto = $("wa-preview").textContent;
+  if (!currentWaReceiptData || !texto) return;
+
+  try {
+    const blob = await generateReceiptPngBlob(currentWaReceiptData);
+    const pngFile = new File([blob], "detalle-pago.png", { type: "image/png" });
+
+    if (navigator.canShare && navigator.canShare({ files: [pngFile] })) {
+      try {
+        await navigator.share({
+          files: [pngFile],
+          text: texto
+        });
+        return;
+      } catch (err) {
+        if (err?.name === "AbortError") return;
+      }
+    }
+
+    // Fallback para navegadores de escritorio o sin Web Share de archivos
+    downloadBlobAsFile(blob, "detalle-pago.png");
+    try {
+      await copyTextToClipboard(texto);
+    } catch (copyErr) {
+      console.warn("[whatsapp] No se pudo copiar al portapapeles:", copyErr);
+    }
+    window.open(`https://wa.me/?text=${encodeURIComponent(texto)}`, "_blank", "noopener,noreferrer");
+    showToast("Imagen descargada y texto copiado: adjuntala en WhatsApp");
+  } catch (err) {
+    console.error("[whatsapp] Error al compartir con imagen:", err);
+    showToast("No se pudo preparar el envío con imagen");
   }
 }
 
@@ -1153,8 +1440,8 @@ function initEvents() {
     state.escalas = [
       {
         fechaVigencia: $("setup-vigencia").value,
-        basicoHora: Math.max(0, Number($("setup-basico").value) || 0),
-        colectivoUnitario: Math.max(0, Number($("setup-colectivo").value) || 0),
+        basicoHora: parseFormattedNumber($("setup-basico").value),
+        colectivoUnitario: parseFormattedNumber($("setup-colectivo").value),
         updatedAt: now
       }
     ];
@@ -1178,11 +1465,18 @@ function initEvents() {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
 
+  // Inputs monetarios con formato es-AR
+  bindCurrencyInput($("setup-basico"));
+  bindCurrencyInput($("setup-colectivo"));
+  bindCurrencyInput($("liq-bono"), { allowEmptyZero: true, onInput: updateLiveBreakdownAndHero });
+  bindCurrencyInput($("esc-basico"));
+  bindCurrencyInput($("esc-colectivo"));
+
   // Pestaña Liquidar
   ["liq-mes", "liq-anio", "liq-semana"].forEach((id) => {
     $(id).addEventListener("change", loadSelectedWeekIntoForm);
   });
-  ["liq-fecha-inicio", "liq-horas", "liq-colectivos", "liq-bono", "liq-bono-nota", "liq-nota"].forEach((id) => {
+  ["liq-fecha-inicio", "liq-horas", "liq-colectivos", "liq-bono-nota", "liq-nota"].forEach((id) => {
     $(id).addEventListener("input", updateLiveBreakdownAndHero);
   });
   $("btn-apply-upacp-banner").addEventListener("click", aplicarEscalaOficial);
@@ -1196,6 +1490,8 @@ function initEvents() {
   // Pestaña WhatsApp
   $("wa-modo").addEventListener("change", renderWhatsApp);
   $("wa-periodo").addEventListener("change", renderWhatsApp);
+  $("btn-share-wa").addEventListener("click", shareWhatsAppWithImage);
+  $("btn-download-wa-img").addEventListener("click", downloadWaImage);
   $("btn-copy-wa").addEventListener("click", copyWhatsApp);
 
   // Pestaña Historial y Aguinaldo (SAC)
@@ -1225,8 +1521,8 @@ function initEvents() {
     e.preventDefault();
     if (!appState) return;
     const fechaVigencia = $("esc-vigencia").value;
-    const basicoHora = Math.max(0, Number($("esc-basico").value) || 0);
-    const colectivoUnitario = Math.max(0, Number($("esc-colectivo").value) || 0);
+    const basicoHora = parseFormattedNumber($("esc-basico").value);
+    const colectivoUnitario = parseFormattedNumber($("esc-colectivo").value);
     const now = new Date().toISOString();
 
     const idx = appState.escalas.findIndex((item) => item.fechaVigencia === fechaVigencia);

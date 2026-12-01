@@ -72,11 +72,11 @@
               <div class="form-grid keep-2">
                 <div class="form-group">
                   <label for="setup-basico">Básico por hora ($)</label>
-                  <input type="number" id="setup-basico" min="0" step="0.01" placeholder="Ej: 4500" required>
+                  <input type="text" inputmode="decimal" id="setup-basico" placeholder="Ej: 4.500,00" required>
                 </div>
                 <div class="form-group">
                   <label for="setup-colectivo">Colectivo unitario ($)</label>
-                  <input type="number" id="setup-colectivo" min="0" step="0.01" placeholder="Ej: 1200" required>
+                  <input type="text" inputmode="decimal" id="setup-colectivo" placeholder="Ej: 1.200,00" required>
                 </div>
               </div>
               <p id="setup-upacp-hint" class="muted hidden" style="margin: 0 0 10px; font-weight: 600;"></p>
@@ -117,28 +117,35 @@
 
       <div class="card" id="card-pendientes">
         <h2 class="card-title">Semanas pendientes</h2>
-        <div class="table-responsive">
-          <table>
-            <thead>
-              <tr>
-                <th>Fecha</th>
-                <th>Básico+Ant</th>
-                <th>Hs</th>
-                <th>Col.</th>
-                <th>Total</th>
-              </tr>
-            </thead>
-            <tbody id="pendientes-tbody"></tbody>
-          </table>
+        <div id="pendientes-list" class="pendientes-list"></div>
+        <div id="pendientes-bonos-section" class="pendientes-bonos-section hidden">
+          <h3 class="pendientes-subtitle">Bonos / Aguinaldos incluidos</h3>
+          <div id="pendientes-bonos-list" class="pendientes-list"></div>
         </div>
-        <div id="pendientes-resumen" class="breakdown-list" style="margin-top: 10px;">
+        <div id="pendientes-resumen" class="breakdown-list" style="margin-top: 12px;">
+          <div class="breakdown-row">
+            <span id="pendientes-horas-label">Total Horas (0 hs)</span>
+            <strong id="pendientes-total-horas">$ 0,00</strong>
+          </div>
+          <div class="breakdown-row">
+            <span id="pendientes-col-label">Total Colectivos (0 col.)</span>
+            <strong id="pendientes-total-col">$ 0,00</strong>
+          </div>
+          <div class="breakdown-row">
+            <span>Subtotal Semanas (sin bonos)</span>
+            <strong id="pendientes-subtotal-semanas">$ 0,00</strong>
+          </div>
+          <div class="breakdown-row hidden" id="pendientes-bonos-row">
+            <span>Bonos / Aguinaldos</span>
+            <strong id="pendientes-total-bonos">$ 0,00</strong>
+          </div>
           <div class="breakdown-row">
             <span>Suma exacta pendiente</span>
-            <strong id="pendientes-suma-exacta">$ 0</strong>
+            <strong id="pendientes-suma-exacta">$ 0,00</strong>
           </div>
           <div class="breakdown-row">
             <span>Total redondeado (a $ 100)</span>
-            <strong class="breakdown-total" id="pendientes-total-redondeado">$ 0</strong>
+            <strong class="breakdown-total" id="pendientes-total-redondeado">$ 0,00</strong>
           </div>
         </div>
       </div>
@@ -188,11 +195,14 @@
 
           <div class="form-grid keep-2">
             <div class="form-group">
-              <label for="liq-bono">Bono extraordinario ($, opcional)</label>
-              <input type="number" id="liq-bono" min="0" step="0.01" placeholder="0">
+              <label for="liq-bono">Monto del bono ($, opcional)</label>
+              <div class="input-with-prefix">
+                <span class="input-prefix" aria-hidden="true">$</span>
+                <input type="text" inputmode="decimal" id="liq-bono" placeholder="0,00">
+              </div>
             </div>
             <div class="form-group">
-              <label for="liq-bono-nota">Motivo del bono (opcional)</label>
+              <label for="liq-bono-nota">Motivo del bono (texto, opcional)</label>
               <input type="text" id="liq-bono-nota" maxlength="120" placeholder="Ej: Aguinaldo, premio, extra">
             </div>
           </div>
@@ -270,9 +280,23 @@
 
         <pre class="whatsapp-preview" id="wa-preview"></pre>
 
-        <button type="button" id="btn-copy-wa" class="btn btn-whatsapp">
-          Copiar para WhatsApp
+        <div id="wa-image-preview-wrap" class="wa-image-preview-wrap hidden">
+          <p class="muted" style="margin: 0 0 6px;">Tabla adjunta (PNG):</p>
+          <img id="wa-image-preview" class="wa-image-preview" alt="Vista previa de tabla de liquidación">
+        </div>
+
+        <button type="button" id="btn-share-wa" class="btn btn-whatsapp">
+          Enviar por WhatsApp (con tabla)
         </button>
+
+        <div class="btn-row" style="margin-top: 8px;">
+          <button type="button" id="btn-download-wa-img" class="btn btn-secondary">
+            Descargar imagen (PNG)
+          </button>
+          <button type="button" id="btn-copy-wa" class="btn btn-secondary">
+            Copiar solo texto
+          </button>
+        </div>
       </div>
     </section>
 
@@ -299,12 +323,12 @@
             <strong id="sac-mejor-mes">-</strong>
           </div>
           <div class="breakdown-row">
-            <span>Mayor remuneración (sin col.)</span>
-            <strong id="sac-remuneracion">$ 0</strong>
+            <span>Mayor remuneración (con col.)</span>
+            <strong id="sac-ref-colectivos">$ 0,00</strong>
           </div>
           <div class="breakdown-row">
-            <span>Referencia mes (con col.)</span>
-            <strong id="sac-ref-colectivos">$ 0</strong>
+            <span>Referencia mes (sin col.)</span>
+            <strong id="sac-remuneracion">$ 0,00</strong>
           </div>
           <div class="breakdown-row">
             <span>Aguinaldo exacto (50%)</span>
@@ -398,12 +422,12 @@
             </div>
             <div class="form-group">
               <label for="esc-basico">Básico hora ($)</label>
-              <input type="number" id="esc-basico" min="0" step="0.01" required>
+              <input type="text" inputmode="decimal" id="esc-basico" placeholder="Ej: 4.500,00" required>
             </div>
           </div>
           <div class="form-group">
             <label for="esc-colectivo">Colectivo unitario ($)</label>
-            <input type="number" id="esc-colectivo" min="0" step="0.01" required>
+            <input type="text" inputmode="decimal" id="esc-colectivo" placeholder="Ej: 1.200,00" required>
           </div>
           <button type="submit" class="btn btn-secondary">Agregar o actualizar escala</button>
         </form>
