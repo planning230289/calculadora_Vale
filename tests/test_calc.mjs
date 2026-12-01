@@ -17,6 +17,11 @@ import {
   formatInputCurrency,
   parseFormattedNumber
 } from "../js/format.js";
+import {
+  decodeUtf8Base64,
+  encodeUtf8Base64,
+  syncWithGitHub
+} from "../js/github-sync.js";
 
 test("calcularAniosAntiguedad respeta aniversario exacto (mes, dia)", () => {
   assert.equal(calcularAniosAntiguedad("2022-04-10", "2026-04-09"), 3);
@@ -194,4 +199,92 @@ test("formatInputCurrency formatea en es-AR con 2 decimales y respeta allowEmpty
   assert.equal(formatInputCurrency("", true), "");
   assert.equal(formatEditableNumber("126.650,50"), "126650,5");
   assert.equal(formatEditableNumber("0,00", true), "");
+});
+
+test("encodeUtf8Base64 y decodeUtf8Base64 preservan tildes, ñ, ° y $", () => {
+  const original = JSON.stringify({
+    etiqueta: "Liquidación Año 2026 · N° 1 ($ 126.650,00)",
+    nota: "Niño / Aguinaldo"
+  });
+  const encoded = encodeUtf8Base64(original);
+  const decoded = decodeUtf8Base64(encoded);
+  assert.equal(decoded, original);
+});
+
+test("syncWithGitHub maneja 404 inicial, merge remoto+local, 409 conflict con retry y bloqueo isDemo", async () => {
+  const cfg = {
+    owner: "planning230289",
+    repo: "vale-datos",
+    branch: "main",
+    path: "sueldo-valeria-sync.json",
+    token: "test-token",
+    lastSyncAt: "",
+    pendingPush: false
+  };
+  const localState = {
+    schemaVersion: 1,
+    isDemo: false,
+    config: { etiqueta: "Vale", fechaIngreso: "2022-03-15", antiguedadAnualPct: 1, diasColectivoDefault: 2, updatedAt: "2026-12-01T10:00:00.000Z" },
+    escalas: [{ fechaVigencia: "2026-01-01", basicoHora: 4500, colectivoUnitario: 1200, updatedAt: "2026-12-01T10:00:00.000Z" }],
+    semanas: [{ id: "2026-11-S1", anio: 2026, mes: 11, semanaNro: 1, fechaInicio: "2026-11-08", horas: 9, diasColectivo: 6, bono: 0, bonoNota: "", nota: "", pagada: false, fechaPago: "", updatedAt: "2026-12-01T10:00:00.000Z" }]
+  };
+
+  // 1. Bloqueo isDemo
+  let fetchCalled = false;
+  const demoRes = await syncWithGitHub(
+    { ...localState, isDemo: true },
+    { configOverride: cfg, persistConfig: false, fetchImpl: async () => { fetchCalled = true; } }
+  );
+  assert.equal(demoRes.skippedDemo, true);
+  assert.equal(fetchCalled, false);
+
+  // 2. Caso 404 inicial -> crea archivo con PUT
+  let putBody = null;
+  const res404 = await syncWithGitHub(localState, {
+    configOverride: cfg,
+    persistConfig: false,
+    fetchImpl: async (_url, opts) => {
+      if (opts.method === "GET") return { status: 404, ok: false };
+      putBody = JSON.parse(opts.body);
+      return { status: 201, ok: true, json: async () => ({ content: { sha: "sha-1" } }) };
+    }
+  });
+  assert.equal(res404.synced, true);
+  assert.equal(res404.pushed, true);
+  assert.equal(putBody.sha, undefined);
+
+  // 3. Caso merge remoto + local y 409 conflict con retry
+  const remotePayload = {
+    schemaVersion: 1,
+    config: localState.config,
+    escalas: localState.escalas,
+    semanas: [{ id: "2026-11-S2", anio: 2026, mes: 11, semanaNro: 2, fechaInicio: "2026-11-15", horas: 9, diasColectivo: 6, bono: 0, bonoNota: "", nota: "", pagada: false, fechaPago: "", updatedAt: "2026-12-01T11:00:00.000Z" }]
+  };
+  let getCount = 0;
+  let putCount = 0;
+  const res409 = await syncWithGitHub(localState, {
+    configOverride: cfg,
+    persistConfig: false,
+    fetchImpl: async (_url, opts) => {
+      if (opts.method === "GET") {
+        getCount += 1;
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            sha: getCount === 1 ? "sha-old" : "sha-new",
+            content: encodeUtf8Base64(JSON.stringify(remotePayload))
+          })
+        };
+      }
+      putCount += 1;
+      if (putCount === 1) return { status: 409, ok: false };
+      return { status: 200, ok: true, json: async () => ({ content: { sha: "sha-final" } }) };
+    }
+  });
+  assert.equal(getCount, 2);
+  assert.equal(putCount, 2);
+  assert.equal(res409.synced, true);
+  assert.equal(res409.pushed, true);
+  assert.equal(res409.state.semanas.length, 2);
 });

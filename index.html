@@ -89,6 +89,28 @@
             <p>Explorá todas las funciones con datos ficticios antes de cargar los tuyos.</p>
             <button type="button" id="btn-welcome-demo" class="btn btn-secondary">Probar con datos de ejemplo</button>
           </div>
+
+          <div class="welcome-option">
+            <h3>4. Conectar con GitHub Privado</h3>
+            <p>Si ya sincronizaste desde otro dispositivo, conectá tu repositorio privado para traer tus datos al instante.</p>
+            <form id="form-welcome-gh">
+              <div class="form-grid keep-2">
+                <div class="form-group">
+                  <label for="welcome-gh-owner">Usuario / Owner</label>
+                  <input type="text" id="welcome-gh-owner" value="planning230289" required>
+                </div>
+                <div class="form-group">
+                  <label for="welcome-gh-repo">Repositorio privado</label>
+                  <input type="text" id="welcome-gh-repo" value="vale-datos" required>
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="welcome-gh-token">Token GitHub (Fine-Grained)</label>
+                <input type="password" id="welcome-gh-token" placeholder="github_pat_..." autocomplete="off" required>
+              </div>
+              <button type="submit" id="btn-welcome-gh-connect" class="btn btn-primary">Conectar y traer datos</button>
+            </form>
+          </div>
         </div>
       </div>
     </section>
@@ -103,6 +125,7 @@
         <div class="hero-amount" id="hero-total-mensual">$ 0</div>
         <div class="hero-meta">
           <span id="hero-semanas-count">0 semanas pendientes</span>
+          <span id="hero-sync-status" class="sync-status-pill hidden" aria-live="polite"></span>
         </div>
         <div style="margin-top: 12px;">
           <button type="button" id="btn-cerrar-pago" class="btn btn-secondary btn-sm hidden">Cerrar y Marcar Pago</button>
@@ -427,6 +450,39 @@
           <button type="submit" class="btn btn-secondary">Agregar o actualizar escala</button>
         </form>
         <div id="ajustes-escalas-list" style="margin-top: 12px;"></div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Sincronización automática (GitHub Privado)</h2>
+        <p class="muted">
+          Mantené tus datos sincronizados entre el celular y la PC usando tu repositorio privado. El token se guarda solo en este dispositivo.
+        </p>
+        <form id="form-gh-sync">
+          <div class="form-grid keep-2">
+            <div class="form-group">
+              <label for="gh-owner">Usuario / Owner</label>
+              <input type="text" id="gh-owner" value="planning230289" required>
+            </div>
+            <div class="form-group">
+              <label for="gh-repo">Repositorio privado</label>
+              <input type="text" id="gh-repo" value="vale-datos" required>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="gh-token">Token GitHub (Fine-Grained)</label>
+            <input type="password" id="gh-token" placeholder="github_pat_..." autocomplete="off">
+          </div>
+          <div id="gh-sync-status" class="sync-status-box muted" role="status" aria-live="polite">
+            No conectado
+          </div>
+          <div class="btn-row" style="margin-top: 10px;">
+            <button type="submit" id="btn-gh-sync-save" class="btn btn-primary">Guardar y sincronizar</button>
+            <button type="button" id="btn-gh-sync-now" class="btn btn-secondary">Sincronizar ahora</button>
+          </div>
+          <div style="margin-top: 8px;">
+            <button type="button" id="btn-gh-disconnect" class="btn btn-danger btn-sm hidden">Desconectar</button>
+          </div>
+        </form>
       </div>
 
       <div class="card">

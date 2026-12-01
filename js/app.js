@@ -31,6 +31,13 @@ import {
   parseFormattedNumber
 } from "./format.js";
 import { generateReceiptPngBlob } from "./receipt-image.js";
+import {
+  disconnectGitHubSync,
+  isGitHubSyncConfigured,
+  loadGitHubSyncConfig,
+  saveGitHubSyncConfig,
+  syncWithGitHub
+} from "./github-sync.js";
 
 const MESES = [
   "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
@@ -43,6 +50,8 @@ let toastTimer = null;
 let escalaOficialCache = null;
 let currentWaReceiptData = null;
 let currentWaImageUrl = null;
+let ghSyncTimer = null;
+let isGhSyncing = false;
 
 const $ = (id) => document.getElementById(id);
 
@@ -95,6 +104,118 @@ function sumarDiasISO(fechaISO, dias) {
 function hoyISO() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function formatSyncDateTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const dd = String(d.getDate()).padStart(2, "0");
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const min = String(d.getMinutes()).padStart(2, "0");
+  return `${dd}/${mm} ${hh}:${min}`;
+}
+
+function updateSyncStatusUI(errorMsg = "") {
+  const cfg = loadGitHubSyncConfig();
+  const configured = isGitHubSyncConfigured(cfg);
+  const pill = $("hero-sync-status");
+  const box = $("gh-sync-status");
+  const btnDisconnect = $("btn-gh-disconnect");
+
+  if (btnDisconnect) {
+    btnDisconnect.classList.toggle("hidden", !configured);
+  }
+
+  if (pill) {
+    if (!configured || appState?.isDemo) {
+      pill.classList.add("hidden");
+      pill.textContent = "";
+    } else if (isGhSyncing) {
+      pill.textContent = "Sincronizando...";
+      pill.classList.remove("hidden");
+    } else if (cfg.pendingPush) {
+      pill.textContent = "Pendiente offline";
+      pill.classList.remove("hidden");
+    } else {
+      pill.classList.add("hidden");
+      pill.textContent = "";
+    }
+  }
+
+  if (box) {
+    box.classList.remove("is-ok", "is-pending");
+    if (errorMsg) {
+      box.classList.add("is-pending");
+      box.textContent = `Error: ${errorMsg}`;
+    } else if (!configured) {
+      box.textContent = "No conectado";
+    } else if (isGhSyncing) {
+      box.textContent = "Sincronizando con GitHub...";
+    } else if (cfg.pendingPush) {
+      box.classList.add("is-pending");
+      box.textContent = "Conectado · Cambios pendientes por falta de conexión";
+    } else if (cfg.lastSyncAt) {
+      box.classList.add("is-ok");
+      box.textContent = `Conectado (${cfg.owner}/${cfg.repo}) · Última sync: ${formatSyncDateTime(cfg.lastSyncAt)}`;
+    } else {
+      box.classList.add("is-ok");
+      box.textContent = `Conectado (${cfg.owner}/${cfg.repo})`;
+    }
+  }
+}
+
+async function runAutoGitHubSync({ silent = true, pushIfChanged = true } = {}) {
+  if (!appState || appState.isDemo || !isGitHubSyncConfigured()) {
+    updateSyncStatusUI();
+    return null;
+  }
+  if (isGhSyncing) return null;
+
+  isGhSyncing = true;
+  updateSyncStatusUI();
+
+  try {
+    const result = await syncWithGitHub(appState, { pushIfChanged });
+    isGhSyncing = false;
+
+    if (result.offline) {
+      updateSyncStatusUI();
+      if (!silent) showToast("Sin conexión: cambios guardados para sincronizar luego");
+      return result;
+    }
+
+    if (result.synced && result.state) {
+      if (result.changedLocal) {
+        appState = result.state;
+        saveState(appState);
+        showWelcomeOrApp();
+        if (silent) {
+          showToast("Datos sincronizados desde GitHub");
+        }
+      }
+      if (!silent) {
+        showToast(result.pushed ? "Sincronización completa (datos actualizados)" : "Todo al día con GitHub");
+      }
+    }
+    updateSyncStatusUI();
+    return result;
+  } catch (err) {
+    isGhSyncing = false;
+    console.error("[github-sync] Error de sincronización:", err);
+    updateSyncStatusUI(err?.message || "Error al sincronizar");
+    showToast(err?.message || "Error al sincronizar con GitHub");
+    return null;
+  }
+}
+
+function scheduleAutoGitHubSync() {
+  if (!appState || appState.isDemo || !isGitHubSyncConfigured()) return;
+  if (ghSyncTimer) clearTimeout(ghSyncTimer);
+  ghSyncTimer = setTimeout(() => {
+    runAutoGitHubSync({ silent: true, pushIfChanged: true });
+  }, 800);
 }
 
 function showToast(mensaje) {
@@ -567,6 +688,7 @@ function cerrarPagoPendiente() {
 
   saveState(appState);
   prepararProximaSemana();
+  scheduleAutoGitHubSync();
   showToast(`Pago cerrado (${pendientes.length} semanas marcadas como pagadas)`);
 }
 
@@ -590,6 +712,7 @@ function saveSemana() {
   } else {
     updateLiveBreakdownAndHero();
   }
+  scheduleAutoGitHubSync();
   showToast("Semana guardada correctamente");
 }
 
@@ -1156,6 +1279,7 @@ function renderHistorial() {
           appState.semanas = appState.semanas.filter((item) => item.id !== sem.id);
           saveState(appState);
           renderHistorial();
+          scheduleAutoGitHubSync();
           showToast("Semana eliminada");
         });
 
@@ -1208,6 +1332,12 @@ function renderAjustes() {
   $("cfg-antiguedad").value = String(appState.config.antiguedadAnualPct ?? 1);
   $("cfg-colectivo-default").value = String(appState.config.diasColectivoDefault ?? 2);
 
+  const ghCfg = loadGitHubSyncConfig();
+  $("gh-owner").value = ghCfg.owner || "planning230289";
+  $("gh-repo").value = ghCfg.repo || "vale-datos";
+  $("gh-token").value = ghCfg.token || "";
+  updateSyncStatusUI();
+
   const list = $("ajustes-escalas-list");
   list.textContent = "";
   const escalasDesc = [...appState.escalas].reverse();
@@ -1238,6 +1368,7 @@ function renderAjustes() {
       appState.escalas = appState.escalas.filter((e) => e.fechaVigencia !== esc.fechaVigencia);
       saveState(appState);
       renderAjustes();
+      scheduleAutoGitHubSync();
       showToast("Escala eliminada");
     });
 
@@ -1353,6 +1484,7 @@ function aplicarEscalaOficial() {
   $("upacp-status").classList.add("hidden");
   updateLiveBreakdownAndHero();
   if (activeTab === "ajustes") renderAjustes();
+  scheduleAutoGitHubSync();
   showToast(`Escala UPACP (${nueva.fechaVigencia}: ${formatARS(nueva.basicoHora)}) aplicada`);
 }
 
@@ -1447,6 +1579,7 @@ function initEvents() {
     saveState(appState);
     showWelcomeOrApp();
     prepararProximaSemana();
+    scheduleAutoGitHubSync();
     showToast("Configuración inicial guardada");
   });
 
@@ -1456,6 +1589,52 @@ function initEvents() {
     showWelcomeOrApp();
     prepararProximaSemana();
     showToast("Modo Demo activado con datos ficticios");
+  });
+
+  $("form-welcome-gh").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const owner = $("welcome-gh-owner").value.trim();
+    const repo = $("welcome-gh-repo").value.trim();
+    const token = $("welcome-gh-token").value.trim();
+    if (!owner || !repo || !token) {
+      showToast("Completá usuario, repositorio y token");
+      return;
+    }
+    const prevCfg = loadGitHubSyncConfig();
+    saveGitHubSyncConfig({
+      ...prevCfg,
+      owner,
+      repo,
+      token,
+      pendingPush: false
+    });
+    const btn = $("btn-welcome-gh-connect");
+    btn.disabled = true;
+    try {
+      const res = await syncWithGitHub(null, { pushIfChanged: false });
+      if (res.offline) {
+        showToast("Sin conexión a Internet para conectar con GitHub");
+        return;
+      }
+      if (res.state) {
+        appState = res.state;
+        saveState(appState);
+        showWelcomeOrApp();
+        prepararProximaSemana();
+        showToast("Conectado y datos descargados de GitHub");
+      } else {
+        appState = crearEstadoVacio();
+        saveState(appState);
+        showWelcomeOrApp();
+        prepararProximaSemana();
+        showToast("Repositorio vacío: conectado. Cargá tu configuración en Ajustes.");
+      }
+    } catch (err) {
+      console.error("[github-sync] Error al conectar en bienvenida:", err);
+      showToast(err?.message || "No se pudo conectar con GitHub");
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   // Navegación inferior
@@ -1512,6 +1691,7 @@ function initEvents() {
     };
     saveState(appState);
     showWelcomeOrApp();
+    scheduleAutoGitHubSync();
     showToast("Configuración actualizada");
   });
 
@@ -1534,7 +1714,55 @@ function initEvents() {
     saveState(appState);
     renderAjustes();
     $("form-escala").reset();
+    scheduleAutoGitHubSync();
     showToast("Escala salarial guardada");
+  });
+
+  $("form-gh-sync").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const prevCfg = loadGitHubSyncConfig();
+    const owner = $("gh-owner").value.trim() || prevCfg.owner;
+    const repo = $("gh-repo").value.trim() || prevCfg.repo;
+    const tokenInput = $("gh-token").value.trim();
+    const token = tokenInput || prevCfg.token;
+
+    if (!owner || !repo || !token) {
+      showToast("Ingresá usuario, repositorio y token");
+      return;
+    }
+
+    saveGitHubSyncConfig({
+      ...prevCfg,
+      owner,
+      repo,
+      token
+    });
+    updateSyncStatusUI();
+    await runAutoGitHubSync({ silent: false, pushIfChanged: true });
+  });
+
+  $("btn-gh-sync-now").addEventListener("click", () => {
+    if (!isGitHubSyncConfigured()) {
+      showToast("Primero guardá tu token de GitHub");
+      return;
+    }
+    runAutoGitHubSync({ silent: false, pushIfChanged: true });
+  });
+
+  $("btn-gh-disconnect").addEventListener("click", () => {
+    if (!window.confirm("¿Desconectar sincronización automática y borrar el token de este dispositivo?")) {
+      return;
+    }
+    disconnectGitHubSync();
+    $("gh-token").value = "";
+    updateSyncStatusUI();
+    showToast("GitHub desconectado");
+  });
+
+  window.addEventListener("online", () => {
+    if (appState && !appState.isDemo && isGitHubSyncConfigured() && loadGitHubSyncConfig().pendingPush) {
+      runAutoGitHubSync({ silent: true, pushIfChanged: true });
+    }
   });
 
   $("btn-check-upacp").addEventListener("click", () => verificarEscalaUpacp(false));
@@ -1575,6 +1803,10 @@ function bootstrap() {
   if (appState) {
     prepararProximaSemana();
     verificarEscalaUpacp(true);
+    updateSyncStatusUI();
+    if (!appState.isDemo && isGitHubSyncConfigured() && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+      runAutoGitHubSync({ silent: true, pushIfChanged: true });
+    }
   }
 }
 

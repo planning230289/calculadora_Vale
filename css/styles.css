@@ -253,6 +253,7 @@ label {
 
 input[type="text"],
 input[type="number"],
+input[type="password"],
 input[type="date"],
 select,
 textarea {
@@ -727,6 +728,37 @@ th {
   font-size: 0.88rem;
   margin-bottom: 12px;
   border: 1px solid var(--warning);
+  background-color: var(--warning-bg);
+  color: var(--warning);
+}
+
+.sync-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  background-color: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+.sync-status-box {
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background-color: var(--bg-elevated);
+  font-size: 0.85rem;
+}
+
+.sync-status-box.is-ok {
+  border-color: var(--success);
+  background-color: var(--success-bg);
+  color: var(--success);
+}
+
+.sync-status-box.is-pending {
+  border-color: var(--warning);
   background-color: var(--warning-bg);
   color: var(--warning);
 }
