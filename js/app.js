@@ -742,82 +742,148 @@ function renderHistorial() {
     p.textContent = "No hay semanas registradas para el filtro seleccionado.";
     container.appendChild(p);
   } else {
+    // Agrupar por Mes y Año (ya vienen ordenadas del más reciente al más antiguo)
+    const grupos = new Map();
     for (const sem of filtradas) {
-      const calc = liquidarSemana(sem, appState.config, appState.escalas);
-      const card = document.createElement("div");
-      card.className = "week-item";
+      const key = `${sem.anio}-${String(sem.mes).padStart(2, "0")}`;
+      if (!grupos.has(key)) {
+        grupos.set(key, { anio: sem.anio, mes: sem.mes, semanas: [] });
+      }
+      grupos.get(key).semanas.push(sem);
+    }
 
-      const header = document.createElement("div");
-      header.className = "week-item-header";
+    let groupIdx = 0;
+    for (const grupo of grupos.values()) {
+      const detailsEl = document.createElement("details");
+      detailsEl.className = "hist-month-group";
+      if (groupIdx === 0) detailsEl.open = true;
+      groupIdx += 1;
+
+      // Ordenar semanas dentro del mes cronológicamente (S1..S6)
+      const semanasMes = [...grupo.semanas].sort((a, b) => a.semanaNro - b.semanaNro);
+      let sumaMes = 0;
+      let pagadasCount = 0;
+      const calcs = semanasMes.map((sem) => {
+        const calc = liquidarSemana(sem, appState.config, appState.escalas);
+        sumaMes += calc.totalSemana;
+        if (sem.pagada) pagadasCount += 1;
+        return { sem, calc };
+      });
+      const totalMesRedondeado = calcularTotalMensual(sumaMes);
+
+      let estadoLabel = "Pendiente";
+      let estadoClass = "badge-pending";
+      if (pagadasCount === semanasMes.length) {
+        estadoLabel = "Pagada";
+        estadoClass = "badge-paid";
+      } else if (pagadasCount > 0) {
+        estadoLabel = "Parcial";
+        estadoClass = "badge-pending";
+      }
+
+      const summary = document.createElement("summary");
+      summary.className = "hist-month-summary";
+
+      const left = document.createElement("div");
+      left.className = "hist-month-left";
+
+      const chevron = document.createElement("span");
+      chevron.className = "hist-month-chevron";
+      chevron.textContent = "\u25B6";
 
       const title = document.createElement("span");
-      title.className = "week-item-title";
-      const fechaBadge = sem.fechaInicio ? ` (${formatFechaCorta(sem.fechaInicio)})` : "";
-      title.textContent = `${MESES[sem.mes - 1]} ${sem.anio} - Sem ${sem.semanaNro}${fechaBadge}`;
+      title.textContent = `${MESES[grupo.mes - 1]} ${grupo.anio}`;
+
+      const countSpan = document.createElement("span");
+      countSpan.className = "muted";
+      countSpan.textContent = `(${semanasMes.length} sem.)`;
 
       const badge = document.createElement("span");
-      badge.className = `badge ${sem.pagada ? "badge-paid" : "badge-pending"}`;
-      badge.textContent = sem.pagada
-        ? (sem.fechaPago ? `Pagada (${formatFechaCorta(sem.fechaPago)})` : "Pagada")
-        : "Pendiente";
+      badge.className = `badge ${estadoClass}`;
+      badge.textContent = estadoLabel;
 
-      const amount = document.createElement("span");
-      amount.className = "week-item-amount";
-      amount.textContent = formatARS(calc.totalSemana);
+      left.appendChild(chevron);
+      left.appendChild(title);
+      left.appendChild(countSpan);
+      left.appendChild(badge);
 
-      header.appendChild(title);
-      header.appendChild(badge);
-      header.appendChild(amount);
+      const right = document.createElement("div");
+      right.className = "hist-month-right";
 
-      const details = document.createElement("div");
-      details.className = "week-item-details";
-      const bonoTxt = calc.bono > 0
-        ? ` · Bono ${formatARS(calc.bono)}${calc.bonoNota ? ` (${calc.bonoNota})` : ""}`
-        : "";
-      details.textContent = `${sem.horas} hs · ${sem.diasColectivo} col. · Valor hora ${formatARS(calc.valorHoraTotal)}${bonoTxt}${sem.nota ? " · " + sem.nota : ""}`;
+      const totalEl = document.createElement("span");
+      totalEl.className = "hist-month-total";
+      totalEl.textContent = formatARS(totalMesRedondeado);
+      right.appendChild(totalEl);
 
-      const actions = document.createElement("div");
-      actions.className = "btn-row";
+      summary.appendChild(left);
+      summary.appendChild(right);
+      detailsEl.appendChild(summary);
 
-      const btnEdit = document.createElement("button");
-      btnEdit.type = "button";
-      btnEdit.className = "btn btn-secondary btn-sm";
-      btnEdit.textContent = "Editar";
-      btnEdit.addEventListener("click", () => {
-        $("liq-anio").value = String(sem.anio);
-        $("liq-mes").value = String(sem.mes);
-        const semSelect = $("liq-semana");
-        const semVal = String(sem.semanaNro);
-        if (![...semSelect.options].some((o) => o.value === semVal)) {
-          const opt = document.createElement("option");
-          opt.value = semVal;
-          opt.textContent = `Semana ${semVal}`;
-          semSelect.appendChild(opt);
-        }
-        semSelect.value = semVal;
-        loadSelectedWeekIntoForm();
-        switchTab("liquidar");
-      });
+      const body = document.createElement("div");
+      body.className = "hist-month-body";
 
-      const btnDel = document.createElement("button");
-      btnDel.type = "button";
-      btnDel.className = "btn btn-danger btn-sm";
-      btnDel.textContent = "Eliminar";
-      btnDel.addEventListener("click", () => {
-        if (!window.confirm(`¿Eliminar ${sem.id}?`)) return;
-        appState.semanas = appState.semanas.filter((item) => item.id !== sem.id);
-        saveState(appState);
-        renderHistorial();
-        showToast("Semana eliminada");
-      });
+      for (const { sem, calc } of calcs) {
+        const row = document.createElement("div");
+        row.className = "hist-week-row";
 
-      actions.appendChild(btnEdit);
-      actions.appendChild(btnDel);
+        const info = document.createElement("div");
+        info.className = "hist-week-info";
 
-      card.appendChild(header);
-      card.appendChild(details);
-      card.appendChild(actions);
-      container.appendChild(card);
+        const wTitle = document.createElement("div");
+        wTitle.className = "hist-week-title";
+        const fechaTxt = sem.fechaInicio ? formatFechaCorta(sem.fechaInicio) : `Sem ${sem.semanaNro}`;
+        const pagoTxt = sem.pagada
+          ? (sem.fechaPago ? `Pagada ${formatFechaCorta(sem.fechaPago)}` : "Pagada")
+          : "Pendiente";
+        wTitle.textContent = `${fechaTxt} (S${sem.semanaNro}) \u00B7 ${formatARS(calc.totalSemana)} \u00B7 ${pagoTxt}`;
+
+        const wMeta = document.createElement("div");
+        wMeta.className = "hist-week-meta";
+        const bonoTxt = calc.bono > 0
+          ? ` \u00B7 Bono ${formatARS(calc.bono)}${calc.bonoNota ? ` (${calc.bonoNota})` : ""}`
+          : "";
+        wMeta.textContent = `${sem.horas} hs \u00B7 ${sem.diasColectivo} col.${bonoTxt}${sem.nota ? " \u00B7 " + sem.nota : ""}`;
+
+        info.appendChild(wTitle);
+        info.appendChild(wMeta);
+
+        const actions = document.createElement("div");
+        actions.className = "hist-week-actions";
+
+        const btnEdit = document.createElement("button");
+        btnEdit.type = "button";
+        btnEdit.className = "btn btn-secondary btn-sm";
+        btnEdit.textContent = "Editar";
+        btnEdit.addEventListener("click", () => {
+          $("liq-anio").value = String(sem.anio);
+          $("liq-mes").value = String(sem.mes);
+          ensureSemanaOption(sem.semanaNro);
+          loadSelectedWeekIntoForm();
+          switchTab("liquidar");
+        });
+
+        const btnDel = document.createElement("button");
+        btnDel.type = "button";
+        btnDel.className = "btn btn-danger btn-sm";
+        btnDel.textContent = "Eliminar";
+        btnDel.addEventListener("click", () => {
+          if (!window.confirm(`¿Eliminar ${sem.id}?`)) return;
+          appState.semanas = appState.semanas.filter((item) => item.id !== sem.id);
+          saveState(appState);
+          renderHistorial();
+          showToast("Semana eliminada");
+        });
+
+        actions.appendChild(btnEdit);
+        actions.appendChild(btnDel);
+
+        row.appendChild(info);
+        row.appendChild(actions);
+        body.appendChild(row);
+      }
+
+      detailsEl.appendChild(body);
+      container.appendChild(detailsEl);
     }
   }
 

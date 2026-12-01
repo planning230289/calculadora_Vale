@@ -479,6 +479,106 @@ th {
   color: var(--text-muted);
 }
 
+/* Historial agrupado por Mes y Año */
+.hist-month-group {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  margin-bottom: 10px;
+  background-color: var(--bg);
+  overflow: hidden;
+}
+
+.hist-month-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-height: 48px;
+  padding: 12px;
+  cursor: pointer;
+  user-select: none;
+  font-weight: 700;
+}
+
+.hist-month-summary::-webkit-details-marker {
+  display: none;
+}
+
+.hist-month-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.hist-month-chevron {
+  display: inline-block;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  transition: transform 0.15s ease;
+}
+
+.hist-month-group[open] .hist-month-chevron {
+  transform: rotate(90deg);
+}
+
+.hist-month-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.hist-month-total {
+  font-weight: 800;
+  color: var(--primary);
+  font-size: 1rem;
+}
+
+.hist-month-body {
+  border-top: 1px solid var(--border);
+  background-color: var(--bg-card);
+  padding: 6px 12px;
+}
+
+.hist-week-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 0;
+  border-bottom: 1px dashed var(--border);
+}
+
+.hist-week-row:last-child {
+  border-bottom: none;
+}
+
+.hist-week-info {
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.hist-week-title {
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.hist-week-meta {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.hist-week-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 /* Onboarding Zero-Data First */
 .welcome-options {
   display: flex;
