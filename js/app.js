@@ -312,7 +312,7 @@ function showWelcomeOrApp() {
     nav.classList.add("hidden");
     demoBanner.classList.add("hidden");
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
-    $("header-etiqueta").textContent = "Liquidación Laboral";
+    $("header-etiqueta").textContent = "Pagos semanales";
     $("header-subtitulo").textContent = "Configuración inicial";
     prefillWelcomeFromUpacp();
     return;
@@ -322,7 +322,7 @@ function showWelcomeOrApp() {
   nav.classList.remove("hidden");
   demoBanner.classList.toggle("hidden", !appState.isDemo);
 
-  $("header-etiqueta").textContent = appState.config.etiqueta || "Liquidación Laboral";
+  $("header-etiqueta").textContent = appState.config.etiqueta || "Pagos semanales";
   $("header-subtitulo").textContent = appState.config.fechaIngreso
     ? `Ingreso: ${appState.config.fechaIngreso} · Pago mensual`
     : "Carga semanal · Pago mensual";
@@ -504,6 +504,7 @@ function updateLiveBreakdownAndHero() {
   let totalColectivosAcum = 0;
   let subtotalColectivosAcum = 0;
   let totalBonosAcum = 0;
+  const bonosConceptos = [];
 
   const listEl = $("pendientes-list");
   listEl.textContent = "";
@@ -583,6 +584,7 @@ function updateLiveBreakdownAndHero() {
       listEl.appendChild(card);
 
       if (res.bono > 0) {
+        if (res.bonoNota) bonosConceptos.push(res.bonoNota);
         const bonoCard = document.createElement("button");
         bonoCard.type = "button";
         bonoCard.className = "pendiente-card pendiente-bono-card";
@@ -636,6 +638,8 @@ function updateLiveBreakdownAndHero() {
   const bonosRow = $("pendientes-bonos-row");
   if (totalBonosAcum > 0) {
     bonosRow.classList.remove("hidden");
+    const uniqueConceptos = [...new Set(bonosConceptos)];
+    $("pendientes-bonos-label").textContent = uniqueConceptos.length > 0 ? uniqueConceptos.join(", ") : "Bono";
     $("pendientes-total-bonos").textContent = formatARS(totalBonosAcum);
   } else {
     bonosRow.classList.add("hidden");
@@ -726,6 +730,7 @@ function buildReceiptData(titulo, subtitulo, semanasList) {
   let sumaExacta = 0;
   const filas = [];
   const bonos = [];
+  const bonosConceptos = [];
 
   for (const s of semanasList) {
     const calc = liquidarSemana(s, appState.config, appState.escalas);
@@ -742,6 +747,9 @@ function buildReceiptData(titulo, subtitulo, semanasList) {
 
     filas.push({
       fecha: fechaLabel,
+      basicoHora: calc.basicoHora,
+      antiguedadMonto: Number((calc.valorHoraTotal - calc.basicoHora).toFixed(2)),
+      antiguedadPct: calc.antiguedadPct,
       valorHora: calc.valorHoraTotal,
       horas: calc.horas,
       subtotalHoras: calc.subtotalHoras,
@@ -751,6 +759,7 @@ function buildReceiptData(titulo, subtitulo, semanasList) {
     });
 
     if (calc.bono > 0) {
+      if (calc.bonoNota) bonosConceptos.push(calc.bonoNota);
       bonos.push({
         fecha: fechaLabel,
         motivo: calc.bonoNota || "Bono extraordinario",
@@ -758,6 +767,8 @@ function buildReceiptData(titulo, subtitulo, semanasList) {
       });
     }
   }
+
+  const uniqueConceptos = [...new Set(bonosConceptos)];
 
   return {
     titulo,
@@ -771,6 +782,7 @@ function buildReceiptData(titulo, subtitulo, semanasList) {
       subtotalColectivos,
       subtotalSemanas,
       totalBonos,
+      conceptoBonos: uniqueConceptos.length > 0 ? uniqueConceptos.join(", ") : "Bono",
       sumaExacta,
       totalRedondeado: calcularTotalMensual(sumaExacta)
     }
@@ -859,8 +871,8 @@ function renderWhatsApp() {
     ];
     $("wa-preview").textContent = lineas.join("\n");
     currentWaReceiptData = buildReceiptData(
-      appState.config.etiqueta || "Liquidación Laboral",
-      `Liquidación Pendiente (${rango})`,
+      appState.config.etiqueta || "Pagos semanales",
+      `Detalle de pagos (${rango})`,
       pendientes
     );
     updateWaImagePreview();
@@ -894,7 +906,7 @@ function renderWhatsApp() {
     const calc = liquidarSemana(sel, appState.config, appState.escalas);
     const lineas = [
       `*${appState.config.etiqueta}*`,
-      `Comprobante Semanal - ${MESES[sel.mes - 1]} ${sel.anio} (Semana ${sel.semanaNro})`,
+      `Detalle semanal - ${MESES[sel.mes - 1]} ${sel.anio} (Semana ${sel.semanaNro})`,
       sel.fechaInicio ? `Inicio: ${sel.fechaInicio}` : null,
       `Horas: ${calc.horas} hs x ${formatARS(calc.valorHoraTotal)} = ${formatARS(calc.subtotalHoras)}`,
       `Colectivo: ${calc.diasColectivo} viaje(s) x ${formatARS(calc.colectivoUnitario)} = ${formatARS(calc.totalColectivos)}`,
@@ -907,8 +919,8 @@ function renderWhatsApp() {
     ].filter(Boolean);
     $("wa-preview").textContent = lineas.join("\n");
     currentWaReceiptData = buildReceiptData(
-      appState.config.etiqueta || "Liquidación Laboral",
-      `Comprobante Semanal · ${MESES[sel.mes - 1]} ${sel.anio} (Sem ${sel.semanaNro})`,
+      appState.config.etiqueta || "Pagos semanales",
+      `Detalle semanal · ${MESES[sel.mes - 1]} ${sel.anio} (Sem ${sel.semanaNro})`,
       [sel]
     );
     updateWaImagePreview();
@@ -967,7 +979,7 @@ function renderWhatsApp() {
     ].filter(Boolean);
     $("wa-preview").textContent = lineas.join("\n");
     currentWaReceiptData = buildReceiptData(
-      appState.config.etiqueta || "Liquidación Laboral",
+      appState.config.etiqueta || "Pagos semanales",
       `Resumen Mensual · ${MESES[chosen.mes - 1]} ${chosen.anio}`,
       semanasMes
     );
@@ -1561,7 +1573,7 @@ function initEvents() {
     const now = new Date().toISOString();
     const state = crearEstadoVacio();
     state.config = {
-      etiqueta: $("setup-etiqueta").value.trim() || "Liquidación Laboral",
+      etiqueta: $("setup-etiqueta").value.trim() || "Pagos semanales",
       fechaIngreso: $("setup-ingreso").value,
       antiguedadAnualPct: 1,
       diasColectivoDefault: 2,
@@ -1683,7 +1695,7 @@ function initEvents() {
     e.preventDefault();
     if (!appState) return;
     appState.config = {
-      etiqueta: $("cfg-etiqueta").value.trim() || "Liquidación Laboral",
+      etiqueta: $("cfg-etiqueta").value.trim() || "Pagos semanales",
       fechaIngreso: $("cfg-ingreso").value,
       antiguedadAnualPct: Math.max(0, Number($("cfg-antiguedad").value) || 0),
       diasColectivoDefault: Math.max(0, Number($("cfg-colectivo-default").value) || 0),

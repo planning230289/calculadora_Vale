@@ -16,7 +16,7 @@ export const SCHEMA_VERSION = 1;
  */
 export function crearConfigPorDefecto() {
   return {
-    etiqueta: "Liquidación Laboral",
+    etiqueta: "Pagos semanales",
     fechaIngreso: "",
     antiguedadAnualPct: 1,
     diasColectivoDefault: 2,
@@ -171,11 +171,14 @@ export function validateAndNormalizePayload(raw) {
       ? rawCfg.fechaIngreso.trim()
       : "";
 
+  const rawEtiqueta = typeof rawCfg.etiqueta === "string" ? rawCfg.etiqueta.trim() : "";
+  const etiquetaNorm =
+    rawEtiqueta && rawEtiqueta !== "Liquidación Laboral"
+      ? rawEtiqueta.slice(0, 80)
+      : "Pagos semanales";
+
   const config = {
-    etiqueta:
-      typeof rawCfg.etiqueta === "string" && rawCfg.etiqueta.trim()
-        ? rawCfg.etiqueta.trim().slice(0, 80)
-        : "Liquidación Laboral",
+    etiqueta: etiquetaNorm,
     fechaIngreso,
     antiguedadAnualPct: safeNonNegativeNumber(rawCfg.antiguedadAnualPct ?? 1, 1),
     diasColectivoDefault: safeNonNegativeNumber(rawCfg.diasColectivoDefault ?? 2, 2),

@@ -29,26 +29,20 @@ function drawRoundedRect(ctx, x, y, w, h, r) {
  * @returns {Promise<Blob>}
  */
 export async function generateReceiptPngBlob(receiptData) {
-  const width = 960;
+  const width = 1040;
   const padX = 28;
   const contentW = width - padX * 2;
   const headerH = 92;
   const tableHeaderH = 40;
   const rowH = 38;
-  const bonoHeaderH = 34;
-  const bonoRowH = 34;
 
   const filas = Array.isArray(receiptData?.filas) ? receiptData.filas : [];
-  const bonos = Array.isArray(receiptData?.bonos) ? receiptData.bonos : [];
   const resumen = receiptData?.resumen || {};
-
-  const hasBonos = bonos.length > 0;
-  const bonosBlockH = hasBonos ? 16 + bonoHeaderH + bonos.length * bonoRowH : 0;
 
   const summaryRowsCount = 4 + (Number(resumen.totalBonos) > 0 ? 1 : 0);
   const summaryH = 24 + summaryRowsCount * 30 + 18;
 
-  const height = 20 + headerH + 16 + tableHeaderH + Math.max(1, filas.length) * rowH + bonosBlockH + 16 + summaryH + 24;
+  const height = 20 + headerH + 16 + tableHeaderH + Math.max(1, filas.length) * rowH + 16 + summaryH + 24;
 
   const canvas = document.createElement("canvas");
   canvas.width = width;
@@ -85,7 +79,7 @@ export async function generateReceiptPngBlob(receiptData) {
   ctx.textBaseline = "middle";
   ctx.textAlign = "left";
   ctx.font = `700 24px ${fontBase}`;
-  ctx.fillText(String(receiptData?.titulo || "Liquidación Laboral"), padX + 20, y + 32, contentW - 40);
+  ctx.fillText(String(receiptData?.titulo || "Pagos semanales"), padX + 20, y + 32, contentW - 40);
 
   ctx.fillStyle = "rgba(255, 255, 255, 0.9)";
   ctx.font = `500 16px ${fontBase}`;
@@ -93,15 +87,16 @@ export async function generateReceiptPngBlob(receiptData) {
 
   y += headerH + 16;
 
-  // Columnas de la tabla: Fecha | Básico+Ant | Hs | Subt. Hs | Col. | Subt. Col. | Total
+  // Columnas de la tabla: Fecha | Básico | Antig. | Hs | Subt. Hs | Col. | Subt. Col. | Total
   const cols = [
-    { label: "Fecha", width: 100, align: "left" },
-    { label: "Básico+Ant", width: 150, align: "right" },
-    { label: "Hs", width: 70, align: "right" },
+    { label: "Fecha", width: 85, align: "left" },
+    { label: "Básico", width: 125, align: "right" },
+    { label: "Antig.", width: 155, align: "right" },
+    { label: "Hs", width: 65, align: "right" },
     { label: "Subt. Hs", width: 155, align: "right" },
-    { label: "Col.", width: 65, align: "right" },
+    { label: "Col.", width: 60, align: "right" },
     { label: "Subt. Col.", width: 155, align: "right" },
-    { label: "Total", width: contentW - (100 + 150 + 70 + 155 + 65 + 155), align: "right" }
+    { label: "Total", width: contentW - (85 + 125 + 155 + 65 + 155 + 60 + 155), align: "right" }
   ];
 
   // Cabecera de tabla
@@ -139,9 +134,11 @@ export async function generateReceiptPngBlob(receiptData) {
         ctx.fillRect(padX, y, contentW, rowH);
       }
 
+      const pct = Number(f.antiguedadPct) || 0;
       const values = [
         String(f.fecha),
-        formatARSImage(f.valorHora),
+        formatARSImage(f.basicoHora),
+        `${formatARSImage(f.antiguedadMonto)} (${pct}%)`,
         String(f.horas),
         formatARSImage(f.subtotalHoras),
         String(f.colectivos),
@@ -170,36 +167,6 @@ export async function generateReceiptPngBlob(receiptData) {
     });
   }
 
-  // Bloque aparte de Bonos / Aguinaldos
-  if (hasBonos) {
-    y += 16;
-    ctx.fillStyle = "#b45309";
-    ctx.font = `700 15px ${fontBase}`;
-    ctx.textAlign = "left";
-    ctx.fillText("Bonos / Aguinaldos incluidos", padX + 4, y + bonoHeaderH / 2);
-    y += bonoHeaderH;
-
-    for (const b of bonos) {
-      drawRoundedRect(ctx, padX, y + 2, contentW, bonoRowH - 4, 8);
-      ctx.fillStyle = "#fef3c7";
-      ctx.fill();
-      ctx.strokeStyle = "#f59e0b";
-      ctx.stroke();
-
-      ctx.fillStyle = "#78350f";
-      ctx.font = `600 14px ${fontBase}`;
-      ctx.textAlign = "left";
-      ctx.fillText(`${b.fecha} · ${b.motivo}`, padX + 12, y + bonoRowH / 2, contentW - 210);
-
-      ctx.fillStyle = "#b45309";
-      ctx.font = `700 14px ${fontBase}`;
-      ctx.textAlign = "right";
-      ctx.fillText(formatARSImage(b.monto), padX + contentW - 12, y + bonoRowH / 2);
-
-      y += bonoRowH;
-    }
-  }
-
   // Pie de resumen
   y += 16;
   drawRoundedRect(ctx, padX, y, contentW, summaryH, 12);
@@ -211,10 +178,10 @@ export async function generateReceiptPngBlob(receiptData) {
   const summaryItems = [
     [`Total Horas (${resumen.totalHoras ?? 0} hs)`, formatARSImage(resumen.subtotalHoras), false],
     [`Total Colectivos (${resumen.totalColectivos ?? 0} col.)`, formatARSImage(resumen.subtotalColectivos), false],
-    ["Subtotal Semanas (sin bonos)", formatARSImage(resumen.subtotalSemanas), false]
+    ["Subtotal Semanas", formatARSImage(resumen.subtotalSemanas), false]
   ];
   if (Number(resumen.totalBonos) > 0) {
-    summaryItems.push(["Bonos / Aguinaldos", formatARSImage(resumen.totalBonos), false]);
+    summaryItems.push([String(resumen.conceptoBonos || "Bono"), formatARSImage(resumen.totalBonos), false]);
   }
   summaryItems.push(["Total", formatARSImage(resumen.totalRedondeado), true]);
 

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#0f766e">
   <meta name="description" content="Calculadora móvil offline-first para liquidación semanal, escalas salariales y comprobantes por WhatsApp.">
-  <title>Liquidación Laboral (Carga Semanal · Pago Mensual)</title>
+  <title>Pagos semanales (Carga Semanal · Pago Mensual)</title>
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" type="image/png" sizes="192x192" href="./assets/icon-192.png">
   <link rel="apple-touch-icon" href="./assets/icon-192.png">
@@ -17,7 +17,7 @@
       <div class="brand">
         <img src="./assets/icon-192.png" alt="Icono Liquidación" class="brand-icon" width="34" height="34">
         <div class="brand-titles">
-          <h1 class="brand-title" id="header-etiqueta">Liquidación Laboral</h1>
+          <h1 class="brand-title" id="header-etiqueta">Pagos semanales</h1>
           <p class="brand-subtitle" id="header-subtitulo">Carga semanal · Pago mensual</p>
         </div>
       </div>
@@ -57,7 +57,7 @@
             <form id="form-welcome-setup">
               <div class="form-group">
                 <label for="setup-etiqueta">Nombre o etiqueta</label>
-                <input type="text" id="setup-etiqueta" placeholder="Ej: Liquidación Personal" value="Liquidación Laboral" required>
+                <input type="text" id="setup-etiqueta" placeholder="Ej: Pagos semanales" value="Pagos semanales" required>
               </div>
               <div class="form-grid keep-2">
                 <div class="form-group">
@@ -154,11 +154,11 @@
             <strong id="pendientes-total-col">$ 0,00</strong>
           </div>
           <div class="breakdown-row">
-            <span>Subtotal Semanas (sin bonos)</span>
+            <span>Subtotal Semanas</span>
             <strong id="pendientes-subtotal-semanas">$ 0,00</strong>
           </div>
           <div class="breakdown-row hidden" id="pendientes-bonos-row">
-            <span>Bonos / Aguinaldos</span>
+            <span id="pendientes-bonos-label">Bono</span>
             <strong id="pendientes-total-bonos">$ 0,00</strong>
           </div>
           <div class="breakdown-row">
@@ -405,7 +405,7 @@
         <h2 class="card-title">Configuración general</h2>
         <form id="form-config">
           <div class="form-group">
-            <label for="cfg-etiqueta">Etiqueta / Empleador</label>
+            <label for="cfg-etiqueta">Nombre del registro</label>
             <input type="text" id="cfg-etiqueta" maxlength="80" required>
           </div>
           <div class="form-grid keep-2">

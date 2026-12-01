@@ -1,6 +1,6 @@
 {
-  "name": "Liquidación Laboral Semanal",
-  "short_name": "Liquidación",
+  "name": "Pagos semanales",
+  "short_name": "Pagos",
   "description": "Calculadora móvil offline-first para liquidación semanal, escalas salariales y comprobantes por WhatsApp.",
   "start_url": "./",
   "scope": "./",
