@@ -20,6 +20,8 @@ import sys
 from typing import Any
 
 import openpyxl
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 from openpyxl.utils.exceptions import InvalidFileException
 
 SCHEMA_VERSION = 1
@@ -651,8 +653,270 @@ def run_sync(json_path: Path, excel_path: Path, backup_dir: Path) -> int:
     return 0
 
 
+def _auto_fit_columns(ws: Any, min_width: int = 12, max_width: int = 34) -> None:
+    """Ajusta el ancho de cada columna según su contenido visible."""
+    for col_cells in ws.columns:
+        col_idx = col_cells[0].column
+        max_len = 0
+        for cell in col_cells:
+            val = cell.value
+            if val is None:
+                continue
+            text = str(val)
+            if text.startswith("="):
+                text = "$ 999,999"
+            elif isinstance(val, datetime):
+                text = "DD/MM/YYYY"
+            max_len = max(max_len, len(text))
+        width = max(min_width, min(max_width, max_len + 4))
+        ws.column_dimensions[get_column_letter(col_idx)].width = width
+
+
+def export_clean_excel(json_data: dict[str, Any], out_path: Path) -> None:
+    """Genera un Excel limpio y estilizado (Liquidacion_Actual, Escalas, Historico)."""
+    wb = openpyxl.Workbook()
+
+    font_title = Font(name="Calibri", size=14, bold=True, color="1E3A5F")
+    font_header = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+    font_bold = Font(name="Calibri", size=11, bold=True, color="111827")
+    font_regular = Font(name="Calibri", size=11, color="111827")
+    fill_header = PatternFill(start_color="1E3A5F", end_color="1E3A5F", fill_type="solid")
+    fill_param = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
+    fill_total = PatternFill(start_color="DBEAFE", end_color="DBEAFE", fill_type="solid")
+    fill_pending = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
+    fill_paid = PatternFill(start_color="DCFCE7", end_color="DCFCE7", fill_type="solid")
+    thin_side = Side(style="thin", color="CBD5E1")
+    border_cell = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+
+    currency_fmt = "$ #,##0"
+    date_fmt = "DD/MM/YYYY"
+
+    escalas = sorted(
+        json_data.get("escalas", []),
+        key=lambda e: str(e.get("fechaVigencia") or ""),
+    )
+    semanas = asignar_ids_semanas(json_data.get("semanas", []))
+    fecha_ing = to_date(json_data.get("config", {}).get("fechaIngreso")) or date(2022, 1, 1)
+
+    # 1. Hoja Liquidacion_Actual
+    ws_act = wb.active
+    ws_act.title = "Liquidacion_Actual"
+    ws_act["A1"] = "Liquidación Sueldo Valeria — Resumen Actual"
+    ws_act["A1"].font = font_title
+
+    params = [
+        ("Fecha de Ingreso", datetime(fecha_ing.year, fecha_ing.month, fecha_ing.day), date_fmt),
+        ("Antigüedad (años)", '=DATEDIF(B3,TODAY(),"Y")', "0"),
+        ("Básico Hora Vigente", "=INDEX(Escalas!B:B,COUNTA(Escalas!A:A))", currency_fmt),
+        ("Colectivo Semanal Vigente", "=INDEX(Escalas!E:E,COUNTA(Escalas!A:A))", currency_fmt),
+        ("Valor Hora + Antigüedad", "=ROUNDUP(B5*(1+B4/100),0)", currency_fmt),
+    ]
+    for offset, (label, val, num_fmt) in enumerate(params, start=3):
+        c_lbl = ws_act.cell(offset, 1, label)
+        c_lbl.font = font_bold
+        c_lbl.fill = fill_param
+        c_lbl.border = border_cell
+
+        c_val = ws_act.cell(offset, 2, val)
+        c_val.font = font_bold if offset == 7 else font_regular
+        c_val.number_format = num_fmt
+        c_val.border = border_cell
+        c_val.alignment = Alignment(horizontal="right")
+
+    headers_act = [
+        "Fecha",
+        "Semana",
+        "Horas",
+        "Valor Hora + Ant",
+        "Colectivos",
+        "Bono",
+        "Total Semana",
+        "Estado",
+    ]
+    for col_idx, h_text in enumerate(headers_act, start=1):
+        cell = ws_act.cell(9, col_idx, h_text)
+        cell.font = font_header
+        cell.fill = fill_header
+        cell.border = border_cell
+        cell.alignment = Alignment(horizontal="center")
+
+    pendientes = [s for s in semanas if not bool(s.get("pagada", s.get("pagado", False)))]
+    if not pendientes:
+        pendientes = [s for s in semanas if s.get("origen") == "actual"]
+
+    start_row = 10
+    for idx, sem in enumerate(pendientes, start=start_row):
+        f_sem = to_date(sem.get("fechaInicio"))
+        c_fecha = ws_act.cell(
+            idx, 1, datetime(f_sem.year, f_sem.month, f_sem.day) if f_sem else ""
+        )
+        if f_sem:
+            c_fecha.number_format = date_fmt
+        ws_act.cell(idx, 2, sem["id"]).alignment = Alignment(horizontal="center")
+        ws_act.cell(idx, 3, sem.get("horas", 0)).number_format = "0.##"
+
+        c_vh = ws_act.cell(idx, 4, "=$B$7")
+        c_vh.number_format = currency_fmt
+
+        c_col = ws_act.cell(idx, 5, "=$B$6")
+        c_col.number_format = currency_fmt
+
+        c_bono = ws_act.cell(idx, 6, sem.get("bono", 0))
+        c_bono.number_format = currency_fmt
+
+        c_tot = ws_act.cell(idx, 7, f"=ROUNDUP((C{idx}*D{idx})+E{idx}+F{idx},0)")
+        c_tot.number_format = currency_fmt
+        c_tot.font = font_bold
+
+        estado_txt = "Pagada" if bool(sem.get("pagada", sem.get("pagado", False))) else "Pendiente"
+        c_est = ws_act.cell(idx, 8, estado_txt)
+        c_est.alignment = Alignment(horizontal="center")
+        c_est.fill = fill_paid if estado_txt == "Pagada" else fill_pending
+
+        for c_i in range(1, 9):
+            ws_act.cell(idx, c_i).border = border_cell
+
+    last_sem_row = start_row + len(pendientes) - 1 if pendientes else start_row
+    total_row = last_sem_row + 1
+    c_tot_lbl = ws_act.cell(total_row, 6, "TOTAL A PAGAR")
+    c_tot_lbl.font = font_bold
+    c_tot_lbl.fill = fill_total
+    c_tot_lbl.border = border_cell
+    c_tot_lbl.alignment = Alignment(horizontal="right")
+
+    sum_formula = (
+        f"=_xlfn.CEILING.MATH(SUM(G{start_row}:G{last_sem_row}),100)"
+        if pendientes
+        else 0
+    )
+    c_tot_val = ws_act.cell(total_row, 7, sum_formula)
+    c_tot_val.font = font_bold
+    c_tot_val.fill = fill_total
+    c_tot_val.border = border_cell
+    c_tot_val.number_format = currency_fmt
+
+    _auto_fit_columns(ws_act)
+
+    # 2. Hoja Escalas
+    ws_esc = wb.create_sheet("Escalas")
+    headers_esc = [
+        "Fecha Vigencia",
+        "Básico Hora",
+        "Colectivo Unitario",
+        "Días Colectivo",
+        "Colectivo Semanal",
+        "Básico + Antigüedad",
+    ]
+    for col_idx, h_text in enumerate(headers_esc, start=1):
+        cell = ws_esc.cell(1, col_idx, h_text)
+        cell.font = font_header
+        cell.fill = fill_header
+        cell.border = border_cell
+        cell.alignment = Alignment(horizontal="center")
+
+    for idx, esc in enumerate(escalas, start=2):
+        f_vig = to_date(esc.get("fechaVigencia"))
+        c_f = ws_esc.cell(idx, 1, datetime(f_vig.year, f_vig.month, f_vig.day) if f_vig else "")
+        if f_vig:
+            c_f.number_format = date_fmt
+        c_b = ws_esc.cell(idx, 2, esc.get("basicoHora", 0))
+        c_b.number_format = currency_fmt
+        c_u = ws_esc.cell(idx, 3, esc.get("colectivoUnitario", 0))
+        c_u.number_format = currency_fmt
+        c_d = ws_esc.cell(idx, 4, esc.get("colectivoDias", 6))
+        c_d.number_format = "0"
+        c_cs = ws_esc.cell(idx, 5, f"=ROUND(C{idx}*D{idx},0)")
+        c_cs.number_format = currency_fmt
+        c_ba = ws_esc.cell(
+            idx, 6, f"=ROUNDUP(B{idx}*(1+Liquidacion_Actual!$B$4/100),0)"
+        )
+        c_ba.number_format = currency_fmt
+        c_ba.font = font_bold
+        for c_i in range(1, 7):
+            ws_esc.cell(idx, c_i).border = border_cell
+
+    ws_esc.freeze_panes = "A2"
+    _auto_fit_columns(ws_esc)
+
+    # 3. Hoja Historico
+    ws_hist = wb.create_sheet("Historico")
+    headers_hist = [
+        "ID",
+        "Fecha",
+        "Año",
+        "Mes",
+        "Semana",
+        "Horas",
+        "Colectivos",
+        "Bono",
+        "Total Semana",
+        "Estado",
+    ]
+    for col_idx, h_text in enumerate(headers_hist, start=1):
+        cell = ws_hist.cell(1, col_idx, h_text)
+        cell.font = font_header
+        cell.fill = fill_header
+        cell.border = border_cell
+        cell.alignment = Alignment(horizontal="center")
+
+    for idx, sem in enumerate(semanas, start=2):
+        f_sem = to_date(sem.get("fechaInicio"))
+        ws_hist.cell(idx, 1, sem["id"]).alignment = Alignment(horizontal="center")
+        c_f = ws_hist.cell(idx, 2, datetime(f_sem.year, f_sem.month, f_sem.day) if f_sem else "")
+        if f_sem:
+            c_f.number_format = date_fmt
+        ws_hist.cell(idx, 3, sem.get("anio", 0)).number_format = "0"
+        ws_hist.cell(idx, 4, sem.get("mes", 0)).number_format = "0"
+        ws_hist.cell(idx, 5, sem.get("numeroSemana", 0)).number_format = "0"
+        ws_hist.cell(idx, 6, sem.get("horas", 0)).number_format = "0.##"
+        ws_hist.cell(idx, 7, sem.get("colectivos", 0)).number_format = currency_fmt
+        ws_hist.cell(idx, 8, sem.get("bono", 0)).number_format = currency_fmt
+        c_tot = ws_hist.cell(idx, 9, sem.get("totalSemana", 0))
+        c_tot.number_format = currency_fmt
+        c_tot.font = font_bold
+        estado_txt = "Pagada" if bool(sem.get("pagada", sem.get("pagado", False))) else "Pendiente"
+        c_est = ws_hist.cell(idx, 10, estado_txt)
+        c_est.alignment = Alignment(horizontal="center")
+        c_est.fill = fill_paid if estado_txt == "Pagada" else fill_pending
+        for c_i in range(1, 11):
+            ws_hist.cell(idx, c_i).border = border_cell
+
+    last_hist_row = max(2, 1 + len(semanas))
+    ws_hist.auto_filter.ref = f"A1:J{last_hist_row}"
+    ws_hist.freeze_panes = "A2"
+    _auto_fit_columns(ws_hist)
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(out_path)
+    wb.close()
+
+
+def run_export_excel(json_path: Path, out_path: Path) -> int:
+    """Ejecuta el subcomando `export-excel`."""
+    if not json_path.exists():
+        LOGGER.error("No existe el archivo JSON de entrada: %s", json_path)
+        return 1
+    try:
+        with json_path.open("r", encoding="utf-8") as fh:
+            json_data = json.load(fh)
+        export_clean_excel(json_data, out_path)
+    except PermissionError:
+        LOGGER.error(
+            "El archivo '%s' está bloqueado o abierto en Excel. "
+            "Cerrá Excel e intentá nuevamente.",
+            out_path,
+        )
+        return 1
+    except (ValueError, json.JSONDecodeError, KeyError) as exc:
+        LOGGER.error("Error generando Excel limpio '%s': %s", out_path, exc)
+        return 1
+
+    LOGGER.info("Excel limpio generado en %s", out_path)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
-    """Construye el parser CLI con subcomandos `export` y `sync`."""
+    """Construye el parser CLI con subcomandos `export`, `sync` y `export-excel`."""
     parser = argparse.ArgumentParser(
         description="Puente de sincronización Excel (SueldoValeria) <-> JSON."
     )
@@ -685,6 +949,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Directorio para backups previos.",
     )
 
+    p_export_excel = subparsers.add_parser(
+        "export-excel", help="Genera un Excel limpio y estilizado desde JSON."
+    )
+    p_export_excel.add_argument(
+        "--json", type=Path, default=DEFAULT_JSON, help="Ruta del JSON de entrada."
+    )
+    p_export_excel.add_argument(
+        "--out",
+        type=Path,
+        default=Path("SueldoValeria_Limpio.xlsx"),
+        help="Ruta del Excel limpio de salida.",
+    )
+
     return parser
 
 
@@ -702,6 +979,8 @@ def main(argv: list[str] | None = None) -> int:
             excel_path=args.excel,
             backup_dir=args.backup_dir,
         )
+    if args.command == "export-excel":
+        return run_export_excel(json_path=args.json, out_path=args.out)
     return 1
 
 

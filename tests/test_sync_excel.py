@@ -421,3 +421,65 @@ def test_compatibilidad_semana_nro_sin_fecha_inicio() -> None:
     assert [s["numeroSemana"] for s in merged["semanas"]] == [1, 2]
     assert merged["semanas"][0]["horas"] == 8
     assert merged["semanas"][1]["horas"] == 9
+
+
+def test_export_excel_limpio(tmp_path: Path) -> None:
+    """Valida generación de SueldoValeria_Limpio.xlsx con 3 hojas y fórmulas vivas."""
+    json_path = tmp_path / "sync.json"
+    out_xlsx = tmp_path / "limpio.xlsx"
+    payload = {
+        "schemaVersion": 1,
+        "config": {"fechaIngreso": "2022-01-01"},
+        "escalas": [
+            {
+                "fechaVigencia": "2026-10-31",
+                "basicoHora": 4065,
+                "colectivoUnitario": 1890,
+                "colectivoDias": 6,
+            }
+        ],
+        "semanas": [
+            {
+                "id": "2026-10-S1",
+                "anio": 2026,
+                "mes": 10,
+                "numeroSemana": 1,
+                "fechaInicio": "2026-10-11",
+                "horas": 9,
+                "colectivos": 11340,
+                "bono": 0,
+                "totalSemana": 49392,
+                "pagada": True,
+                "origen": "actual",
+            },
+            {
+                "id": "2026-11-S1",
+                "anio": 2026,
+                "mes": 11,
+                "numeroSemana": 1,
+                "fechaInicio": "2026-11-08",
+                "horas": 9,
+                "colectivos": 11340,
+                "bono": 0,
+                "totalSemana": 49392,
+                "pagada": False,
+                "origen": "actual",
+            },
+        ],
+    }
+    json_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert main(["export-excel", "--json", str(json_path), "--out", str(out_xlsx)]) == 0
+    assert out_xlsx.exists()
+
+    wb = openpyxl.load_workbook(out_xlsx, data_only=False)
+    try:
+        assert wb.sheetnames == ["Liquidacion_Actual", "Escalas", "Historico"]
+        ws_act = wb["Liquidacion_Actual"]
+        assert ws_act["B4"].value == '=DATEDIF(B3,TODAY(),"Y")'
+        assert ws_act["B7"].value == "=ROUNDUP(B5*(1+B4/100),0)"
+        assert ws_act["B10"].value == "2026-11-S1"
+        assert ws_act["G11"].value == "=_xlfn.CEILING.MATH(SUM(G10:G10),100)"
+        assert wb["Historico"].auto_filter.ref == "A1:J3"
+    finally:
+        wb.close()
