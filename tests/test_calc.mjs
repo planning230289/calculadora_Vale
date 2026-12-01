@@ -7,7 +7,8 @@ import {
   calcularValorHoraTotal,
   generarIdSemana,
   liquidarSemana,
-  obtenerEscalaVigente
+  obtenerEscalaVigente,
+  redondearMultiplo100
 } from "../js/calc.js";
 import { validateAndNormalizePayload } from "../js/storage.js";
 
@@ -34,7 +35,10 @@ test("calcularTotalSemana aplica ROUNDUP(..., 0)", () => {
   assert.equal(res.totalSemana, 57138);
 });
 
-test("calcularTotalMensual aplica CEILING.MATH(suma, 100)", () => {
+test("redondearMultiplo100 y calcularTotalMensual aplican CEILING.MATH(valor, 100)", () => {
+  assert.equal(redondearMultiplo100(0), 0);
+  assert.equal(redondearMultiplo100(4170.52), 4200);
+  assert.equal(redondearMultiplo100(4200), 4200);
   assert.equal(calcularTotalMensual(0), 0);
   assert.equal(calcularTotalMensual(150000), 150000);
   assert.equal(calcularTotalMensual(150001), 150100);

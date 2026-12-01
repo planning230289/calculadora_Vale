@@ -7,7 +7,8 @@ import {
   calcularTotalMensual,
   generarIdSemana,
   liquidarSemana,
-  parsearFechaISO
+  parsearFechaISO,
+  redondearMultiplo100
 } from "./calc.js";
 import {
   clearState,
@@ -98,6 +99,33 @@ function registerServiceWorker() {
   }
 }
 
+async function prefillWelcomeFromUpacp() {
+  const hint = $("setup-upacp-hint");
+  try {
+    const oficial = await fetchEscalaOficial();
+    escalaOficialCache = oficial;
+    const vigInput = $("setup-vigencia");
+    const basInput = $("setup-basico");
+    let prefilled = false;
+    if (vigInput && !vigInput.value) {
+      vigInput.value = oficial.fechaVigencia;
+      prefilled = true;
+    }
+    if (basInput && !basInput.value) {
+      basInput.value = String(oficial.basicoRedondeado);
+      prefilled = true;
+    }
+    if (prefilled && hint) {
+      hint.textContent =
+        `Traído de UPACP: ${formatARS(oficial.basicoOriginal)} \u2192 redondeado a ${formatARS(oficial.basicoRedondeado)}` +
+        (oficial.resolucion ? ` (${oficial.resolucion})` : "");
+      hint.classList.remove("hidden");
+    }
+  } catch {
+    if (hint) hint.classList.add("hidden");
+  }
+}
+
 function showWelcomeOrApp() {
   const welcome = $("view-welcome");
   const nav = $("bottom-nav");
@@ -110,6 +138,7 @@ function showWelcomeOrApp() {
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
     $("header-etiqueta").textContent = "Liquidación Laboral";
     $("header-subtitulo").textContent = "Configuración inicial";
+    prefillWelcomeFromUpacp();
     return;
   }
 
@@ -119,8 +148,8 @@ function showWelcomeOrApp() {
 
   $("header-etiqueta").textContent = appState.config.etiqueta || "Liquidación Laboral";
   $("header-subtitulo").textContent = appState.config.fechaIngreso
-    ? `Ingreso: ${appState.config.fechaIngreso}`
-    : "Sin fecha de ingreso";
+    ? `Ingreso: ${appState.config.fechaIngreso} · Pago mensual`
+    : "Carga semanal · Pago mensual";
 
   switchTab(activeTab);
 }
@@ -150,10 +179,21 @@ function getFormSemanaDraft() {
   const bono = Math.max(0, Number($("liq-bono").value) || 0);
   const bonoNota = $("liq-bono-nota").value.trim();
   const nota = $("liq-nota").value.trim();
-  const pagada = $("liq-pagada").checked;
+  const id = generarIdSemana(anio, mes, semanaNro);
+
+  const existing = appState?.semanas?.find((s) => s.id === id);
+  let pagada = false;
+  if (existing) {
+    pagada = Boolean(existing.pagada);
+  } else if (appState?.semanas) {
+    const semanasMes = appState.semanas.filter((s) => s.anio === anio && s.mes === mes);
+    if (semanasMes.length > 0 && semanasMes.every((s) => Boolean(s.pagada))) {
+      pagada = true;
+    }
+  }
 
   return {
-    id: generarIdSemana(anio, mes, semanaNro),
+    id,
     anio,
     mes,
     semanaNro,
@@ -182,7 +222,6 @@ function loadSelectedWeekIntoForm() {
     $("liq-bono").value = existing.bono ? String(existing.bono) : "";
     $("liq-bono-nota").value = existing.bonoNota || "";
     $("liq-nota").value = existing.nota || "";
-    $("liq-pagada").checked = Boolean(existing.pagada);
   } else {
     $("liq-fecha-inicio").value = "";
     $("liq-horas").value = "";
@@ -190,7 +229,6 @@ function loadSelectedWeekIntoForm() {
     $("liq-bono").value = "";
     $("liq-bono-nota").value = "";
     $("liq-nota").value = "";
-    $("liq-pagada").checked = false;
   }
   updateLiveBreakdownAndHero();
 }
@@ -230,7 +268,7 @@ function updateLiveBreakdownAndHero() {
 
   $("bd-total-semana").textContent = formatARS(calc.totalSemana);
 
-  // Calcular total mensual del mes/año seleccionado
+  // Calcular total mensual y estado de pago del mes/año seleccionado
   const semanasMes = appState.semanas.filter(
     (s) => s.anio === draft.anio && s.mes === draft.mes
   );
@@ -244,19 +282,53 @@ function updateLiveBreakdownAndHero() {
   $("hero-total-mensual").textContent = formatARS(totalMensual);
   $("hero-suma-semanas").textContent = `Suma semanal: ${formatARS(sumaMes)}`;
   $("hero-semanas-count").textContent = `${semanasMes.length} semana(s) guardada(s)`;
+
+  const badge = $("hero-mes-badge");
+  const btnToggleMes = $("btn-toggle-mes-pagado");
+  if (semanasMes.length === 0) {
+    badge.classList.add("hidden");
+    btnToggleMes.classList.add("hidden");
+  } else {
+    const mesPagado = semanasMes.every((s) => Boolean(s.pagada));
+    badge.classList.remove("hidden", "badge-paid", "badge-pending");
+    badge.classList.add(mesPagado ? "badge-paid" : "badge-pending");
+    badge.textContent = mesPagado ? "Mes Pagado" : "Pendiente de pago";
+
+    btnToggleMes.classList.remove("hidden");
+    btnToggleMes.textContent = mesPagado ? "Desmarcar mes" : "Marcar mes pagado";
+  }
 }
 
 function renderLiquidar() {
   updateLiveBreakdownAndHero();
 }
 
-function saveSemana(forcePagada = null) {
+function toggleMesPagado() {
+  if (!appState) return;
+  const anio = Math.trunc(Number($("liq-anio").value)) || new Date().getFullYear();
+  const mes = Math.trunc(Number($("liq-mes").value)) || new Date().getMonth() + 1;
+  const semanasMes = appState.semanas.filter((s) => s.anio === anio && s.mes === mes);
+  if (semanasMes.length === 0) return;
+
+  const mesPagadoActual = semanasMes.every((s) => Boolean(s.pagada));
+  const nuevoEstado = !mesPagadoActual;
+  const now = new Date().toISOString();
+
+  appState.semanas = appState.semanas.map((s) => {
+    if (s.anio === anio && s.mes === mes) {
+      return { ...s, pagada: nuevoEstado, updatedAt: now };
+    }
+    return s;
+  });
+
+  saveState(appState);
+  updateLiveBreakdownAndHero();
+  showToast(nuevoEstado ? "Mes marcado como pagado" : "Mes marcado como pendiente");
+}
+
+function saveSemana() {
   if (!appState) return;
   const draft = getFormSemanaDraft();
-  if (forcePagada !== null) {
-    draft.pagada = forcePagada;
-    $("liq-pagada").checked = forcePagada;
-  }
 
   const now = new Date().toISOString();
   const idx = appState.semanas.findIndex((s) => s.id === draft.id);
@@ -270,7 +342,7 @@ function saveSemana(forcePagada = null) {
   appState.semanas = ordenarSemanas(appState.semanas);
   saveState(appState);
   updateLiveBreakdownAndHero();
-  showToast(forcePagada ? "Semana guardada y marcada como pagada" : "Semana guardada correctamente");
+  showToast("Semana guardada correctamente");
 }
 
 function renderWhatsApp() {
@@ -353,16 +425,18 @@ function renderWhatsApp() {
       const bonoStr = calc.bono > 0
         ? ` + bono ${formatARS(calc.bono)}${calc.bonoNota ? ` (${calc.bonoNota})` : ""}`
         : "";
-      return `- Sem ${s.semanaNro}: ${calc.horas} hs + ${calc.diasColectivo} col.${bonoStr} = ${formatARS(calc.totalSemana)} (${s.pagada ? "Pagada" : "Pendiente"})`;
+      return `- Sem ${s.semanaNro}: ${calc.horas} hs + ${calc.diasColectivo} col.${bonoStr} = ${formatARS(calc.totalSemana)}`;
     });
     const totalMensual = calcularTotalMensual(suma);
+    const mesPagado = semanasMes.length > 0 && semanasMes.every((s) => Boolean(s.pagada));
     const lineas = [
       `*${appState.config.etiqueta}*`,
       `Resumen Mensual - ${MESES[chosen.mes - 1]} ${chosen.anio}`,
       ...detalle,
       sumaBonos > 0 ? `Bonos incluidos en el mes: ${formatARS(sumaBonos)}` : null,
       `Suma semanal: ${formatARS(suma)}`,
-      `*Total Mensual (redondeo a 100): ${formatARS(totalMensual)}*`
+      `*Total Mensual (redondeo a 100): ${formatARS(totalMensual)}*`,
+      `Estado: ${mesPagado ? "Pagado" : "Pendiente de pago"}`
     ].filter(Boolean);
     $("wa-preview").textContent = lineas.join("\n");
   }
@@ -628,7 +702,7 @@ function getUltimaEscalaLocal() {
 
 function isOficialAplicable(oficial) {
   if (!oficial || !parsearFechaISO(oficial.fechaVigencia)) return false;
-  const basicoOficial = Number(oficial.basicoHora);
+  const basicoOficial = Number(oficial.basicoRedondeado);
   if (!Number.isFinite(basicoOficial) || basicoOficial <= 0) return false;
 
   const ultima = getUltimaEscalaLocal();
@@ -649,10 +723,15 @@ async function fetchEscalaOficial() {
     throw new Error(`HTTP ${resp.status}`);
   }
   const data = await resp.json();
-  if (!data || !parsearFechaISO(data.fechaVigencia) || !(Number(data.basicoHora) > 0)) {
+  const basicoOriginal = Number(data?.basicoHora);
+  if (!data || !parsearFechaISO(data.fechaVigencia) || !Number.isFinite(basicoOriginal) || basicoOriginal <= 0) {
     throw new Error("Formato de escala oficial inválido.");
   }
-  return data;
+  return {
+    ...data,
+    basicoOriginal,
+    basicoRedondeado: redondearMultiplo100(basicoOriginal)
+  };
 }
 
 function aplicarEscalaOficial() {
@@ -663,7 +742,7 @@ function aplicarEscalaOficial() {
 
   const nueva = {
     fechaVigencia: escalaOficialCache.fechaVigencia,
-    basicoHora: Number(escalaOficialCache.basicoHora),
+    basicoHora: Number(escalaOficialCache.basicoRedondeado),
     colectivoUnitario: colectivoVigente,
     updatedAt: now
   };
@@ -681,7 +760,7 @@ function aplicarEscalaOficial() {
   $("upacp-status").classList.add("hidden");
   updateLiveBreakdownAndHero();
   if (activeTab === "ajustes") renderAjustes();
-  showToast(`Escala UPACP (${nueva.fechaVigencia}) aplicada`);
+  showToast(`Escala UPACP (${nueva.fechaVigencia}: ${formatARS(nueva.basicoHora)}) aplicada`);
 }
 
 async function verificarEscalaUpacp(silent = false) {
@@ -691,11 +770,12 @@ async function verificarEscalaUpacp(silent = false) {
     const oficial = await fetchEscalaOficial();
     escalaOficialCache = oficial;
     const aplicable = isOficialAplicable(oficial);
+    const resumenMonto = `${formatARS(oficial.basicoOriginal)} \u2192 redondeado a ${formatARS(oficial.basicoRedondeado)}`;
 
     if (aplicable) {
       $("upacp-banner-text").textContent =
-        `Nueva escala UPACP disponible (${oficial.resolucion || "Oficial"}): ` +
-        `Básico ${formatARS(oficial.basicoHora)} vigente desde ${oficial.fechaVigencia}.`;
+        `Nueva escala UPACP (${oficial.resolucion || "Oficial"}): ` +
+        `Traído de UPACP: ${resumenMonto} (vigente desde ${oficial.fechaVigencia}).`;
       banner.classList.remove("hidden");
     } else {
       banner.classList.add("hidden");
@@ -706,8 +786,8 @@ async function verificarEscalaUpacp(silent = false) {
       const p = document.createElement("div");
       p.style.marginBottom = aplicable ? "8px" : "0";
       p.textContent = aplicable
-        ? `Actualización disponible: ${oficial.categoria || "UPACP"} — ${formatARS(oficial.basicoHora)}/h desde ${oficial.fechaVigencia} (${oficial.resolucion || "Vigente"}).`
-        : `Tu escala está al día con UPACP (${oficial.fechaVigencia}: ${formatARS(oficial.basicoHora)}/h).`;
+        ? `Actualización disponible (${oficial.categoria || "UPACP"}): Traído de UPACP: ${resumenMonto} desde ${oficial.fechaVigencia}.`
+        : `Tu escala está al día con UPACP (${oficial.fechaVigencia}: ${resumenMonto}).`;
       statusBox.appendChild(p);
 
       if (aplicable) {
@@ -794,18 +874,15 @@ function initEvents() {
   ["liq-mes", "liq-anio", "liq-semana"].forEach((id) => {
     $(id).addEventListener("change", loadSelectedWeekIntoForm);
   });
-  ["liq-fecha-inicio", "liq-horas", "liq-colectivos", "liq-bono", "liq-bono-nota", "liq-nota", "liq-pagada"].forEach((id) => {
+  ["liq-fecha-inicio", "liq-horas", "liq-colectivos", "liq-bono", "liq-bono-nota", "liq-nota"].forEach((id) => {
     $(id).addEventListener("input", updateLiveBreakdownAndHero);
   });
   $("btn-apply-upacp-banner").addEventListener("click", aplicarEscalaOficial);
+  $("btn-toggle-mes-pagado").addEventListener("click", toggleMesPagado);
 
   $("form-semana").addEventListener("submit", (e) => {
     e.preventDefault();
-    saveSemana(null);
-  });
-
-  $("btn-marcar-pagada").addEventListener("click", () => {
-    saveSemana(true);
+    saveSemana();
   });
 
   // Pestaña WhatsApp

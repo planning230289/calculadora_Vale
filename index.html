@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#0f766e">
   <meta name="description" content="Calculadora móvil offline-first para liquidación semanal, escalas salariales y comprobantes por WhatsApp.">
-  <title>Liquidación Laboral Semanal</title>
+  <title>Liquidación Laboral (Carga Semanal · Pago Mensual)</title>
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" type="image/png" sizes="192x192" href="./assets/icon-192.png">
   <link rel="apple-touch-icon" href="./assets/icon-192.png">
@@ -18,7 +18,7 @@
         <img src="./assets/icon-192.png" alt="Icono Liquidación" class="brand-icon" width="34" height="34">
         <div class="brand-titles">
           <h1 class="brand-title" id="header-etiqueta">Liquidación Laboral</h1>
-          <p class="brand-subtitle" id="header-subtitulo">Cálculo semanal y mensual</p>
+          <p class="brand-subtitle" id="header-subtitulo">Carga semanal · Pago mensual</p>
         </div>
       </div>
       <button type="button" id="btn-theme-toggle" class="btn btn-secondary btn-sm" aria-label="Cambiar tema claro u oscuro">
@@ -65,7 +65,7 @@
                   <input type="date" id="setup-ingreso" required>
                 </div>
                 <div class="form-group">
-                  <label for="setup-vigencia">Vigencia 1ª escala</label>
+                  <label for="setup-vigencia">Vigente desde (fecha del aumento)</label>
                   <input type="date" id="setup-vigencia" required>
                 </div>
               </div>
@@ -79,6 +79,7 @@
                   <input type="number" id="setup-colectivo" min="0" step="0.01" placeholder="Ej: 1200" required>
                 </div>
               </div>
+              <p id="setup-upacp-hint" class="muted hidden" style="margin: 0 0 10px; font-weight: 600;"></p>
               <button type="submit" class="btn btn-secondary">Guardar y empezar</button>
             </form>
           </div>
@@ -95,11 +96,17 @@
     <!-- Pestaña 1: Liquidar -->
     <section id="tab-liquidar" class="tab-panel hidden" aria-label="Liquidar semana y mes">
       <div class="card card-hero">
-        <div class="muted" id="hero-mes-label">Total Mensual</div>
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <div class="muted" id="hero-mes-label">Total Mensual</div>
+          <span id="hero-mes-badge" class="badge badge-pending hidden">Pendiente de pago</span>
+        </div>
         <div class="hero-amount" id="hero-total-mensual">$ 0</div>
         <div class="hero-meta">
           <span id="hero-suma-semanas">Suma semanal: $ 0</span>
           <span id="hero-semanas-count">0 semanas</span>
+        </div>
+        <div style="margin-top: 12px;">
+          <button type="button" id="btn-toggle-mes-pagado" class="btn btn-secondary btn-sm hidden">Marcar mes pagado</button>
         </div>
       </div>
 
@@ -167,16 +174,10 @@
             <input type="text" id="liq-nota" maxlength="200" placeholder="Ej: Feriado, horas extra, etc.">
           </div>
 
-          <label class="checkbox-row">
-            <input type="checkbox" id="liq-pagada">
-            <span>Marcar semana como pagada</span>
-          </label>
-
           <div id="liq-alerta-escala" class="alert-box hidden"></div>
 
-          <div class="btn-row" style="margin-top: 10px;">
+          <div style="margin-top: 10px;">
             <button type="submit" class="btn btn-primary" id="btn-guardar-semana">Guardar semana</button>
-            <button type="button" class="btn btn-secondary" id="btn-marcar-pagada">Marcar pagada</button>
           </div>
         </form>
       </div>
@@ -228,8 +229,8 @@
           <div class="form-group">
             <label for="wa-modo">Tipo de comprobante</label>
             <select id="wa-modo">
+              <option value="mensual" selected>Mensual (resumen del mes)</option>
               <option value="semanal">Semanal (semana seleccionada)</option>
-              <option value="mensual">Mensual (resumen del mes)</option>
             </select>
           </div>
           <div class="form-group">
@@ -316,7 +317,7 @@
         <form id="form-escala">
           <div class="form-grid keep-2">
             <div class="form-group">
-              <label for="esc-vigencia">Fecha vigencia</label>
+              <label for="esc-vigencia">Vigente desde (fecha del aumento)</label>
               <input type="date" id="esc-vigencia" required>
             </div>
             <div class="form-group">

@@ -146,13 +146,22 @@ export function calcularTotalSemana(valorHoraTotal, horas, colectivoUnitario, di
 }
 
 /**
+ * Redondea un monto positivo hacia arriba al múltiplo de 100 más cercano (paridad Excel CEILING.MATH(valor, 100)).
+ * @param {number} valor
+ * @returns {number}
+ */
+export function redondearMultiplo100(valor) {
+  const num = Number(valor) || 0;
+  return num > 0 ? Math.ceil(Number((num / 100).toFixed(6))) * 100 : 0;
+}
+
+/**
  * Calcula el total mensual con redondeo a la centena superior (paridad Excel CEILING.MATH(suma, 100)).
  * @param {number} sumaSemanas
  * @returns {number}
  */
 export function calcularTotalMensual(sumaSemanas) {
-  const suma = Number(sumaSemanas) || 0;
-  return suma > 0 ? Math.ceil(Number((suma / 100).toFixed(6))) * 100 : 0;
+  return redondearMultiplo100(sumaSemanas);
 }
 
 /**
