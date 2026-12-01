@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0f766e">
+  <meta name="description" content="Calculadora móvil offline-first para liquidación semanal, escalas salariales y comprobantes por WhatsApp.">
+  <title>Liquidación Laboral Semanal</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="./assets/icon-192.png">
+  <link rel="apple-touch-icon" href="./assets/icon-192.png">
+  <link rel="stylesheet" href="./css/styles.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <img src="./assets/icon-192.png" alt="Icono Liquidación" class="brand-icon" width="34" height="34">
+        <div class="brand-titles">
+          <h1 class="brand-title" id="header-etiqueta">Liquidación Laboral</h1>
+          <p class="brand-subtitle" id="header-subtitulo">Cálculo semanal y mensual</p>
+        </div>
+      </div>
+      <button type="button" id="btn-theme-toggle" class="btn btn-secondary btn-sm" aria-label="Cambiar tema claro u oscuro">
+        Tema
+      </button>
+    </div>
+  </header>
+
+  <div id="demo-banner" class="demo-banner hidden" role="status">
+    <div class="demo-banner-inner">
+      <span>MODO DEMO &mdash; Datos 100% ficticios de prueba</span>
+      <button type="button" id="btn-exit-demo" class="btn btn-secondary btn-sm">Salir de Demo</button>
+    </div>
+  </div>
+
+  <main class="app-main">
+    <!-- Pantalla de Bienvenida (Zero-Data First) -->
+    <section id="view-welcome" class="hidden" aria-label="Bienvenida y configuración inicial">
+      <div class="card">
+        <h2 class="card-title">Bienvenido a tu Liquidación Móvil</h2>
+        <p class="muted">
+          Tus datos se guardan únicamente en este dispositivo (sin servidores externos). Elegí cómo empezar:
+        </p>
+
+        <div class="welcome-options">
+          <div class="welcome-option">
+            <h3>1. Importar archivo de sincronización</h3>
+            <p>Si ya generaste <strong>sueldo-valeria-sync.json</strong> con <code>sync_excel.py</code>, cargalo acá.</p>
+            <input type="file" id="welcome-import-file" accept=".json,application/json" class="hidden">
+            <button type="button" id="btn-welcome-import" class="btn btn-primary">Importar sueldo-valeria-sync.json</button>
+          </div>
+
+          <div class="welcome-option">
+            <h3>2. Configurar desde cero</h3>
+            <p>Ingresá tu fecha de ingreso y tu primera escala salarial vigente.</p>
+            <form id="form-welcome-setup">
+              <div class="form-group">
+                <label for="setup-etiqueta">Nombre o etiqueta</label>
+                <input type="text" id="setup-etiqueta" placeholder="Ej: Liquidación Personal" value="Liquidación Laboral" required>
+              </div>
+              <div class="form-grid keep-2">
+                <div class="form-group">
+                  <label for="setup-ingreso">Fecha de ingreso</label>
+                  <input type="date" id="setup-ingreso" required>
+                </div>
+                <div class="form-group">
+                  <label for="setup-vigencia">Vigencia 1ª escala</label>
+                  <input type="date" id="setup-vigencia" required>
+                </div>
+              </div>
+              <div class="form-grid keep-2">
+                <div class="form-group">
+                  <label for="setup-basico">Básico por hora ($)</label>
+                  <input type="number" id="setup-basico" min="0" step="0.01" placeholder="Ej: 4500" required>
+                </div>
+                <div class="form-group">
+                  <label for="setup-colectivo">Colectivo unitario ($)</label>
+                  <input type="number" id="setup-colectivo" min="0" step="0.01" placeholder="Ej: 1200" required>
+                </div>
+              </div>
+              <button type="submit" class="btn btn-secondary">Guardar y empezar</button>
+            </form>
+          </div>
+
+          <div class="welcome-option">
+            <h3>3. Probar con datos de ejemplo</h3>
+            <p>Explorá todas las funciones con datos ficticios antes de cargar los tuyos.</p>
+            <button type="button" id="btn-welcome-demo" class="btn btn-secondary">Probar con datos de ejemplo</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Pestaña 1: Liquidar -->
+    <section id="tab-liquidar" class="tab-panel hidden" aria-label="Liquidar semana y mes">
+      <div class="card card-hero">
+        <div class="muted" id="hero-mes-label">Total Mensual</div>
+        <div class="hero-amount" id="hero-total-mensual">$ 0</div>
+        <div class="hero-meta">
+          <span id="hero-suma-semanas">Suma semanal: $ 0</span>
+          <span id="hero-semanas-count">0 semanas</span>
+        </div>
+      </div>
+
+      <div id="upacp-banner" class="alert-box hidden" role="status">
+        <div id="upacp-banner-text" style="margin-bottom: 8px; font-weight: 600;"></div>
+        <button type="button" id="btn-apply-upacp-banner" class="btn btn-primary btn-sm">Aplicar escala UPACP en 1 toque</button>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Período y carga rápida</h2>
+        <form id="form-semana">
+          <div class="form-grid keep-2">
+            <div class="form-group">
+              <label for="liq-mes">Mes</label>
+              <select id="liq-mes" required></select>
+            </div>
+            <div class="form-group">
+              <label for="liq-anio">Año</label>
+              <input type="number" id="liq-anio" min="2000" max="2100" required>
+            </div>
+          </div>
+
+          <div class="form-grid keep-2">
+            <div class="form-group">
+              <label for="liq-semana">N&deg; de semana</label>
+              <select id="liq-semana" required>
+                <option value="1">Semana 1</option>
+                <option value="2">Semana 2</option>
+                <option value="3">Semana 3</option>
+                <option value="4">Semana 4</option>
+                <option value="5">Semana 5</option>
+                <option value="6">Semana 6</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="liq-fecha-inicio">Fecha inicio (opcional)</label>
+              <input type="date" id="liq-fecha-inicio">
+            </div>
+          </div>
+
+          <div class="form-grid keep-2">
+            <div class="form-group">
+              <label for="liq-horas">Horas trabajadas</label>
+              <input type="number" id="liq-horas" min="0" step="0.25" placeholder="0" required>
+            </div>
+            <div class="form-group">
+              <label for="liq-colectivos">Días de colectivo</label>
+              <input type="number" id="liq-colectivos" min="0" step="1" placeholder="0" required>
+            </div>
+          </div>
+
+          <div class="form-grid keep-2">
+            <div class="form-group">
+              <label for="liq-bono">Bono extraordinario ($, opcional)</label>
+              <input type="number" id="liq-bono" min="0" step="0.01" placeholder="0">
+            </div>
+            <div class="form-group">
+              <label for="liq-bono-nota">Motivo del bono (opcional)</label>
+              <input type="text" id="liq-bono-nota" maxlength="120" placeholder="Ej: Aguinaldo, premio, extra">
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="liq-nota">Nota (opcional)</label>
+            <input type="text" id="liq-nota" maxlength="200" placeholder="Ej: Feriado, horas extra, etc.">
+          </div>
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="liq-pagada">
+            <span>Marcar semana como pagada</span>
+          </label>
+
+          <div id="liq-alerta-escala" class="alert-box hidden"></div>
+
+          <div class="btn-row" style="margin-top: 10px;">
+            <button type="submit" class="btn btn-primary" id="btn-guardar-semana">Guardar semana</button>
+            <button type="button" class="btn btn-secondary" id="btn-marcar-pagada">Marcar pagada</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Desglose en vivo</h2>
+        <div class="breakdown-list" id="live-breakdown">
+          <div class="breakdown-row">
+            <span>Escala vigente</span>
+            <strong id="bd-escala">-</strong>
+          </div>
+          <div class="breakdown-row">
+            <span>Básico hora</span>
+            <strong id="bd-basico">$ 0</strong>
+          </div>
+          <div class="breakdown-row">
+            <span>Antigüedad</span>
+            <strong id="bd-antiguedad">0 años (0%)</strong>
+          </div>
+          <div class="breakdown-row">
+            <span>Valor hora total (con antig.)</span>
+            <strong id="bd-valor-hora">$ 0</strong>
+          </div>
+          <div class="breakdown-row">
+            <span>Subtotal horas</span>
+            <strong id="bd-subtotal-horas">$ 0</strong>
+          </div>
+          <div class="breakdown-row">
+            <span>Colectivos</span>
+            <strong id="bd-colectivos">$ 0</strong>
+          </div>
+          <div class="breakdown-row hidden" id="bd-bono-row">
+            <span id="bd-bono-label">Bono extraordinario</span>
+            <strong id="bd-bono">$ 0</strong>
+          </div>
+          <div class="breakdown-row">
+            <span>Total Semana (redondeado)</span>
+            <strong class="breakdown-total" id="bd-total-semana">$ 0</strong>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Pestaña 2: WhatsApp -->
+    <section id="tab-whatsapp" class="tab-panel hidden" aria-label="Comprobante para WhatsApp">
+      <div class="card">
+        <h2 class="card-title">Comprobante para WhatsApp</h2>
+        <div class="form-grid keep-2">
+          <div class="form-group">
+            <label for="wa-modo">Tipo de comprobante</label>
+            <select id="wa-modo">
+              <option value="semanal">Semanal (semana seleccionada)</option>
+              <option value="mensual">Mensual (resumen del mes)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="wa-periodo">Período</label>
+            <select id="wa-periodo"></select>
+          </div>
+        </div>
+
+        <pre class="whatsapp-preview" id="wa-preview"></pre>
+
+        <button type="button" id="btn-copy-wa" class="btn btn-whatsapp">
+          Copiar para WhatsApp
+        </button>
+      </div>
+    </section>
+
+    <!-- Pestaña 3: Historial -->
+    <section id="tab-historial" class="tab-panel hidden" aria-label="Historial y escalas">
+      <div class="card">
+        <h2 class="card-title">Semanas liquidadas</h2>
+        <div class="form-grid keep-2">
+          <div class="form-group">
+            <label for="hist-anio">Filtrar año</label>
+            <select id="hist-anio"></select>
+          </div>
+          <div class="form-group">
+            <label for="hist-mes">Filtrar mes</label>
+            <select id="hist-mes"></select>
+          </div>
+        </div>
+        <div id="hist-semanas-list"></div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Evolución de escalas salariales</h2>
+        <div class="table-responsive">
+          <table>
+            <thead>
+              <tr>
+                <th>Vigencia</th>
+                <th>Básico/h</th>
+                <th>Colectivo</th>
+              </tr>
+            </thead>
+            <tbody id="hist-escalas-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Pestaña 4: Ajustes / Puente -->
+    <section id="tab-ajustes" class="tab-panel hidden" aria-label="Ajustes y sincronización">
+      <div class="card">
+        <h2 class="card-title">Configuración general</h2>
+        <form id="form-config">
+          <div class="form-group">
+            <label for="cfg-etiqueta">Etiqueta / Empleador</label>
+            <input type="text" id="cfg-etiqueta" maxlength="80" required>
+          </div>
+          <div class="form-grid keep-2">
+            <div class="form-group">
+              <label for="cfg-ingreso">Fecha de ingreso</label>
+              <input type="date" id="cfg-ingreso" required>
+            </div>
+            <div class="form-group">
+              <label for="cfg-antiguedad">% antigüedad anual</label>
+              <input type="number" id="cfg-antiguedad" min="0" step="0.1" required>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="cfg-colectivo-default">Días de colectivo por defecto</label>
+            <input type="number" id="cfg-colectivo-default" min="0" step="1" required>
+          </div>
+          <button type="submit" class="btn btn-primary">Guardar configuración</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Escalas salariales</h2>
+        <div style="margin-bottom: 12px;">
+          <button type="button" id="btn-check-upacp" class="btn btn-secondary">Verificar escala UPACP</button>
+          <div id="upacp-status" class="alert-box hidden" style="margin-top: 10px;"></div>
+        </div>
+        <form id="form-escala">
+          <div class="form-grid keep-2">
+            <div class="form-group">
+              <label for="esc-vigencia">Fecha vigencia</label>
+              <input type="date" id="esc-vigencia" required>
+            </div>
+            <div class="form-group">
+              <label for="esc-basico">Básico hora ($)</label>
+              <input type="number" id="esc-basico" min="0" step="0.01" required>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="esc-colectivo">Colectivo unitario ($)</label>
+            <input type="number" id="esc-colectivo" min="0" step="0.01" required>
+          </div>
+          <button type="submit" class="btn btn-secondary">Agregar o actualizar escala</button>
+        </form>
+        <div id="ajustes-escalas-list" style="margin-top: 12px;"></div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Puente con Excel (JSON v1)</h2>
+        <p class="muted">
+          Exportá el archivo compatible con <code>tools/sync_excel.py</code> o importá actualizaciones sin perder tus datos.
+        </p>
+        <div class="btn-row" style="margin-bottom: 10px;">
+          <button type="button" id="btn-export-json" class="btn btn-primary">Exportar sueldo-valeria-sync.json</button>
+        </div>
+        <div class="form-group">
+          <label for="import-mode">Modo de importación</label>
+          <select id="import-mode">
+            <option value="merge">Combinar (merge idempotente por fecha más reciente)</option>
+            <option value="replace">Reemplazar todos los datos locales</option>
+          </select>
+        </div>
+        <input type="file" id="ajustes-import-file" accept=".json,application/json" class="hidden">
+        <button type="button" id="btn-import-json" class="btn btn-secondary">Importar JSON</button>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Zona de reinicio</h2>
+        <p class="muted">Elimina todos los datos guardados en este navegador y vuelve a la pantalla inicial.</p>
+        <button type="button" id="btn-reset-all" class="btn btn-danger">Resetear todos los datos</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- Navegación inferior fija -->
+  <nav id="bottom-nav" class="bottom-nav hidden" aria-label="Navegación principal">
+    <button type="button" class="nav-btn active" data-tab="liquidar">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <rect x="4" y="2" width="16" height="20" rx="2"/>
+        <line x1="8" y1="6" x2="16" y2="6"/>
+        <line x1="8" y1="11" x2="10" y2="11"/>
+        <line x1="14" y1="11" x2="16" y2="11"/>
+        <line x1="8" y1="15" x2="10" y2="15"/>
+        <line x1="14" y1="15" x2="16" y2="15"/>
+      </svg>
+      <span>Liquidar</span>
+    </button>
+    <button type="button" class="nav-btn" data-tab="whatsapp">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+      </svg>
+      <span>WhatsApp</span>
+    </button>
+    <button type="button" class="nav-btn" data-tab="historial">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/>
+        <polyline points="12 7 12 12 15 15"/>
+      </svg>
+      <span>Historial</span>
+    </button>
+    <button type="button" class="nav-btn" data-tab="ajustes">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="12" cy="12" r="3"/>
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.09a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+      </svg>
+      <span>Ajustes</span>
+    </button>
+  </nav>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,899 @@
+/**
+ * js/app.js
+ * Controlador principal de UI, eventos y renderizado seguro (sin XSS).
+ */
+
+import {
+  calcularTotalMensual,
+  generarIdSemana,
+  liquidarSemana,
+  parsearFechaISO
+} from "./calc.js";
+import {
+  clearState,
+  crearEstadoVacio,
+  exportToJson,
+  loadState,
+  loadThemePreference,
+  mergeImport,
+  ordenarEscalas,
+  ordenarSemanas,
+  saveState,
+  saveThemePreference,
+  validateAndNormalizePayload
+} from "./storage.js";
+import { crearDatosDemo } from "./demo.js";
+
+const MESES = [
+  "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+  "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"
+];
+
+let appState = null;
+let activeTab = "liquidar";
+let toastTimer = null;
+let escalaOficialCache = null;
+
+const $ = (id) => document.getElementById(id);
+
+function formatARS(valor) {
+  const num = Number(valor) || 0;
+  return "$ " + num.toLocaleString("es-AR", { maximumFractionDigits: 2 });
+}
+
+function showToast(mensaje) {
+  const toast = $("toast");
+  toast.textContent = mensaje;
+  toast.classList.remove("hidden");
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toast.classList.add("hidden");
+  }, 2600);
+}
+
+function applyTheme(pref) {
+  const root = document.documentElement;
+  if (pref === "light" || pref === "dark") {
+    root.setAttribute("data-theme", pref);
+  } else {
+    root.removeAttribute("data-theme");
+  }
+  const btn = $("btn-theme-toggle");
+  if (btn) {
+    const labels = { auto: "Tema: Auto", light: "Tema: Claro", dark: "Tema: Oscuro" };
+    btn.textContent = labels[pref] || "Tema";
+  }
+}
+
+function cycleTheme() {
+  const current = loadThemePreference();
+  const next = current === "auto" ? "dark" : current === "dark" ? "light" : "auto";
+  saveThemePreference(next);
+  applyTheme(next);
+}
+
+function populateMesSelect(selectEl, includeAllOption = false) {
+  selectEl.textContent = "";
+  if (includeAllOption) {
+    const optAll = document.createElement("option");
+    optAll.value = "all";
+    optAll.textContent = "Todos los meses";
+    selectEl.appendChild(optAll);
+  }
+  MESES.forEach((nombre, idx) => {
+    const opt = document.createElement("option");
+    opt.value = String(idx + 1);
+    opt.textContent = nombre;
+    selectEl.appendChild(opt);
+  });
+}
+
+function registerServiceWorker() {
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("./sw.js").catch((err) => {
+        console.warn("[sw] No se pudo registrar el Service Worker:", err);
+      });
+    });
+  }
+}
+
+function showWelcomeOrApp() {
+  const welcome = $("view-welcome");
+  const nav = $("bottom-nav");
+  const demoBanner = $("demo-banner");
+
+  if (!appState) {
+    welcome.classList.remove("hidden");
+    nav.classList.add("hidden");
+    demoBanner.classList.add("hidden");
+    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
+    $("header-etiqueta").textContent = "Liquidación Laboral";
+    $("header-subtitulo").textContent = "Configuración inicial";
+    return;
+  }
+
+  welcome.classList.add("hidden");
+  nav.classList.remove("hidden");
+  demoBanner.classList.toggle("hidden", !appState.isDemo);
+
+  $("header-etiqueta").textContent = appState.config.etiqueta || "Liquidación Laboral";
+  $("header-subtitulo").textContent = appState.config.fechaIngreso
+    ? `Ingreso: ${appState.config.fechaIngreso}`
+    : "Sin fecha de ingreso";
+
+  switchTab(activeTab);
+}
+
+function switchTab(tabName) {
+  activeTab = tabName;
+  document.querySelectorAll(".tab-panel").forEach((panel) => {
+    panel.classList.toggle("hidden", panel.id !== `tab-${tabName}`);
+  });
+  document.querySelectorAll(".nav-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.tab === tabName);
+  });
+
+  if (tabName === "liquidar") renderLiquidar();
+  if (tabName === "whatsapp") renderWhatsApp();
+  if (tabName === "historial") renderHistorial();
+  if (tabName === "ajustes") renderAjustes();
+}
+
+function getFormSemanaDraft() {
+  const anio = Math.trunc(Number($("liq-anio").value)) || new Date().getFullYear();
+  const mes = Math.trunc(Number($("liq-mes").value)) || new Date().getMonth() + 1;
+  const semanaNro = Math.trunc(Number($("liq-semana").value)) || 1;
+  const fechaInicio = $("liq-fecha-inicio").value || "";
+  const horas = Math.max(0, Number($("liq-horas").value) || 0);
+  const diasColectivo = Math.max(0, Number($("liq-colectivos").value) || 0);
+  const bono = Math.max(0, Number($("liq-bono").value) || 0);
+  const bonoNota = $("liq-bono-nota").value.trim();
+  const nota = $("liq-nota").value.trim();
+  const pagada = $("liq-pagada").checked;
+
+  return {
+    id: generarIdSemana(anio, mes, semanaNro),
+    anio,
+    mes,
+    semanaNro,
+    fechaInicio,
+    horas,
+    diasColectivo,
+    bono,
+    bonoNota,
+    nota,
+    pagada
+  };
+}
+
+function loadSelectedWeekIntoForm() {
+  if (!appState) return;
+  const anio = Math.trunc(Number($("liq-anio").value));
+  const mes = Math.trunc(Number($("liq-mes").value));
+  const semanaNro = Math.trunc(Number($("liq-semana").value));
+  const id = generarIdSemana(anio, mes, semanaNro);
+
+  const existing = appState.semanas.find((s) => s.id === id);
+  if (existing) {
+    $("liq-fecha-inicio").value = existing.fechaInicio || "";
+    $("liq-horas").value = String(existing.horas);
+    $("liq-colectivos").value = String(existing.diasColectivo);
+    $("liq-bono").value = existing.bono ? String(existing.bono) : "";
+    $("liq-bono-nota").value = existing.bonoNota || "";
+    $("liq-nota").value = existing.nota || "";
+    $("liq-pagada").checked = Boolean(existing.pagada);
+  } else {
+    $("liq-fecha-inicio").value = "";
+    $("liq-horas").value = "";
+    $("liq-colectivos").value = String(appState.config.diasColectivoDefault ?? 2);
+    $("liq-bono").value = "";
+    $("liq-bono-nota").value = "";
+    $("liq-nota").value = "";
+    $("liq-pagada").checked = false;
+  }
+  updateLiveBreakdownAndHero();
+}
+
+function updateLiveBreakdownAndHero() {
+  if (!appState) return;
+  const draft = getFormSemanaDraft();
+  const calc = liquidarSemana(draft, appState.config, appState.escalas);
+
+  const alerta = $("liq-alerta-escala");
+  if (!calc.escalaVigente) {
+    alerta.textContent = "No hay escala salarial vigente para esta fecha. Agregá una en Ajustes.";
+    alerta.classList.remove("hidden");
+  } else {
+    alerta.classList.add("hidden");
+  }
+
+  $("bd-escala").textContent = calc.escalaVigente
+    ? `Desde ${calc.escalaVigente.fechaVigencia}`
+    : "Sin escala";
+  $("bd-basico").textContent = formatARS(calc.basicoHora);
+  $("bd-antiguedad").textContent = `${calc.aniosAntiguedad} años (${calc.antiguedadPct}%)`;
+  $("bd-valor-hora").textContent = formatARS(calc.valorHoraTotal);
+  $("bd-subtotal-horas").textContent = `${formatARS(calc.subtotalHoras)} (${calc.horas} hs)`;
+  $("bd-colectivos").textContent = `${formatARS(calc.totalColectivos)} (${calc.diasColectivo} días x ${formatARS(calc.colectivoUnitario)})`;
+
+  const bonoRow = $("bd-bono-row");
+  if (calc.bono > 0) {
+    bonoRow.classList.remove("hidden");
+    $("bd-bono-label").textContent = calc.bonoNota
+      ? `Bono (${calc.bonoNota})`
+      : "Bono extraordinario";
+    $("bd-bono").textContent = formatARS(calc.bono);
+  } else {
+    bonoRow.classList.add("hidden");
+  }
+
+  $("bd-total-semana").textContent = formatARS(calc.totalSemana);
+
+  // Calcular total mensual del mes/año seleccionado
+  const semanasMes = appState.semanas.filter(
+    (s) => s.anio === draft.anio && s.mes === draft.mes
+  );
+  const sumaMes = semanasMes.reduce((acc, s) => {
+    const res = liquidarSemana(s, appState.config, appState.escalas);
+    return acc + res.totalSemana;
+  }, 0);
+  const totalMensual = calcularTotalMensual(sumaMes);
+
+  $("hero-mes-label").textContent = `Total Mensual - ${MESES[draft.mes - 1]} ${draft.anio}`;
+  $("hero-total-mensual").textContent = formatARS(totalMensual);
+  $("hero-suma-semanas").textContent = `Suma semanal: ${formatARS(sumaMes)}`;
+  $("hero-semanas-count").textContent = `${semanasMes.length} semana(s) guardada(s)`;
+}
+
+function renderLiquidar() {
+  updateLiveBreakdownAndHero();
+}
+
+function saveSemana(forcePagada = null) {
+  if (!appState) return;
+  const draft = getFormSemanaDraft();
+  if (forcePagada !== null) {
+    draft.pagada = forcePagada;
+    $("liq-pagada").checked = forcePagada;
+  }
+
+  const now = new Date().toISOString();
+  const idx = appState.semanas.findIndex((s) => s.id === draft.id);
+  const record = { ...draft, updatedAt: now };
+
+  if (idx >= 0) {
+    appState.semanas[idx] = record;
+  } else {
+    appState.semanas.push(record);
+  }
+  appState.semanas = ordenarSemanas(appState.semanas);
+  saveState(appState);
+  updateLiveBreakdownAndHero();
+  showToast(forcePagada ? "Semana guardada y marcada como pagada" : "Semana guardada correctamente");
+}
+
+function renderWhatsApp() {
+  if (!appState) return;
+  const modo = $("wa-modo").value;
+  const periodoSelect = $("wa-periodo");
+  const prevVal = periodoSelect.value;
+  periodoSelect.textContent = "";
+
+  if (modo === "semanal") {
+    const semanasDesc = [...appState.semanas].reverse();
+    if (semanasDesc.length === 0) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "Sin semanas cargadas";
+      periodoSelect.appendChild(opt);
+      $("wa-preview").textContent = "Todavía no hay semanas guardadas para generar un comprobante.";
+      return;
+    }
+    for (const s of semanasDesc) {
+      const opt = document.createElement("option");
+      opt.value = s.id;
+      opt.textContent = `${s.id} (${MESES[s.mes - 1]} ${s.anio} - Sem ${s.semanaNro})`;
+      periodoSelect.appendChild(opt);
+    }
+    if (prevVal && semanasDesc.some((s) => s.id === prevVal)) {
+      periodoSelect.value = prevVal;
+    }
+    const sel = appState.semanas.find((s) => s.id === periodoSelect.value) || semanasDesc[0];
+    const calc = liquidarSemana(sel, appState.config, appState.escalas);
+    const lineas = [
+      `*${appState.config.etiqueta}*`,
+      `Comprobante Semanal - ${MESES[sel.mes - 1]} ${sel.anio} (Semana ${sel.semanaNro})`,
+      sel.fechaInicio ? `Inicio: ${sel.fechaInicio}` : null,
+      `Horas: ${calc.horas} hs x ${formatARS(calc.valorHoraTotal)} = ${formatARS(calc.subtotalHoras)}`,
+      `Colectivo: ${calc.diasColectivo} día(s) x ${formatARS(calc.colectivoUnitario)} = ${formatARS(calc.totalColectivos)}`,
+      calc.bono > 0
+        ? `Bono${calc.bonoNota ? ` (${calc.bonoNota})` : ""}: ${formatARS(calc.bono)}`
+        : null,
+      sel.nota ? `Nota: ${sel.nota}` : null,
+      `*Total Semana: ${formatARS(calc.totalSemana)}*`,
+      `Estado: ${sel.pagada ? "Pagada" : "Pendiente"}`
+    ].filter(Boolean);
+    $("wa-preview").textContent = lineas.join("\n");
+  } else {
+    const mesesSet = new Map();
+    for (const s of appState.semanas) {
+      const key = `${s.anio}-${String(s.mes).padStart(2, "0")}`;
+      if (!mesesSet.has(key)) mesesSet.set(key, { anio: s.anio, mes: s.mes });
+    }
+    const mesesArr = [...mesesSet.entries()].reverse();
+    if (mesesArr.length === 0) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "Sin meses cargados";
+      periodoSelect.appendChild(opt);
+      $("wa-preview").textContent = "Todavía no hay semanas guardadas para generar un resumen mensual.";
+      return;
+    }
+    for (const [key, info] of mesesArr) {
+      const opt = document.createElement("option");
+      opt.value = key;
+      opt.textContent = `${MESES[info.mes - 1]} ${info.anio}`;
+      periodoSelect.appendChild(opt);
+    }
+    if (prevVal && mesesSet.has(prevVal)) {
+      periodoSelect.value = prevVal;
+    }
+    const chosenKey = periodoSelect.value || mesesArr[0][0];
+    const chosen = mesesSet.get(chosenKey);
+    const semanasMes = appState.semanas.filter(
+      (s) => s.anio === chosen.anio && s.mes === chosen.mes
+    );
+    let suma = 0;
+    let sumaBonos = 0;
+    const detalle = semanasMes.map((s) => {
+      const calc = liquidarSemana(s, appState.config, appState.escalas);
+      suma += calc.totalSemana;
+      sumaBonos += calc.bono;
+      const bonoStr = calc.bono > 0
+        ? ` + bono ${formatARS(calc.bono)}${calc.bonoNota ? ` (${calc.bonoNota})` : ""}`
+        : "";
+      return `- Sem ${s.semanaNro}: ${calc.horas} hs + ${calc.diasColectivo} col.${bonoStr} = ${formatARS(calc.totalSemana)} (${s.pagada ? "Pagada" : "Pendiente"})`;
+    });
+    const totalMensual = calcularTotalMensual(suma);
+    const lineas = [
+      `*${appState.config.etiqueta}*`,
+      `Resumen Mensual - ${MESES[chosen.mes - 1]} ${chosen.anio}`,
+      ...detalle,
+      sumaBonos > 0 ? `Bonos incluidos en el mes: ${formatARS(sumaBonos)}` : null,
+      `Suma semanal: ${formatARS(suma)}`,
+      `*Total Mensual (redondeo a 100): ${formatARS(totalMensual)}*`
+    ].filter(Boolean);
+    $("wa-preview").textContent = lineas.join("\n");
+  }
+}
+
+async function copyWhatsApp() {
+  const texto = $("wa-preview").textContent;
+  if (!texto) return;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(texto);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = texto;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+    showToast("Comprobante copiado para WhatsApp");
+  } catch (err) {
+    console.error("[whatsapp] Error al copiar:", err);
+    showToast("No se pudo copiar automáticamente");
+  }
+}
+
+function renderHistorial() {
+  if (!appState) return;
+  const anioSelect = $("hist-anio");
+  const mesSelect = $("hist-mes");
+  const prevAnio = anioSelect.value;
+
+  const anios = [...new Set(appState.semanas.map((s) => s.anio))].sort((a, b) => b - a);
+  anioSelect.textContent = "";
+  const optAll = document.createElement("option");
+  optAll.value = "all";
+  optAll.textContent = "Todos los años";
+  anioSelect.appendChild(optAll);
+  anios.forEach((a) => {
+    const opt = document.createElement("option");
+    opt.value = String(a);
+    opt.textContent = String(a);
+    anioSelect.appendChild(opt);
+  });
+  if (prevAnio && (prevAnio === "all" || anios.includes(Number(prevAnio)))) {
+    anioSelect.value = prevAnio;
+  }
+
+  const filterAnio = anioSelect.value;
+  const filterMes = mesSelect.value;
+  const filtradas = [...appState.semanas]
+    .filter((s) => (filterAnio === "all" || s.anio === Number(filterAnio)))
+    .filter((s) => (filterMes === "all" || s.mes === Number(filterMes)))
+    .reverse();
+
+  const container = $("hist-semanas-list");
+  container.textContent = "";
+
+  if (filtradas.length === 0) {
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.textContent = "No hay semanas registradas para el filtro seleccionado.";
+    container.appendChild(p);
+  } else {
+    for (const sem of filtradas) {
+      const calc = liquidarSemana(sem, appState.config, appState.escalas);
+      const card = document.createElement("div");
+      card.className = "week-item";
+
+      const header = document.createElement("div");
+      header.className = "week-item-header";
+
+      const title = document.createElement("span");
+      title.className = "week-item-title";
+      title.textContent = `${MESES[sem.mes - 1]} ${sem.anio} - Semana ${sem.semanaNro}`;
+
+      const badge = document.createElement("span");
+      badge.className = `badge ${sem.pagada ? "badge-paid" : "badge-pending"}`;
+      badge.textContent = sem.pagada ? "Pagada" : "Pendiente";
+
+      const amount = document.createElement("span");
+      amount.className = "week-item-amount";
+      amount.textContent = formatARS(calc.totalSemana);
+
+      header.appendChild(title);
+      header.appendChild(badge);
+      header.appendChild(amount);
+
+      const details = document.createElement("div");
+      details.className = "week-item-details";
+      const bonoTxt = calc.bono > 0
+        ? ` · Bono ${formatARS(calc.bono)}${calc.bonoNota ? ` (${calc.bonoNota})` : ""}`
+        : "";
+      details.textContent = `${sem.horas} hs · ${sem.diasColectivo} col. · Valor hora ${formatARS(calc.valorHoraTotal)}${bonoTxt}${sem.nota ? " · " + sem.nota : ""}`;
+
+      const actions = document.createElement("div");
+      actions.className = "btn-row";
+
+      const btnEdit = document.createElement("button");
+      btnEdit.type = "button";
+      btnEdit.className = "btn btn-secondary btn-sm";
+      btnEdit.textContent = "Editar";
+      btnEdit.addEventListener("click", () => {
+        $("liq-anio").value = String(sem.anio);
+        $("liq-mes").value = String(sem.mes);
+        const semSelect = $("liq-semana");
+        const semVal = String(sem.semanaNro);
+        if (![...semSelect.options].some((o) => o.value === semVal)) {
+          const opt = document.createElement("option");
+          opt.value = semVal;
+          opt.textContent = `Semana ${semVal}`;
+          semSelect.appendChild(opt);
+        }
+        semSelect.value = semVal;
+        loadSelectedWeekIntoForm();
+        switchTab("liquidar");
+      });
+
+      const btnDel = document.createElement("button");
+      btnDel.type = "button";
+      btnDel.className = "btn btn-danger btn-sm";
+      btnDel.textContent = "Eliminar";
+      btnDel.addEventListener("click", () => {
+        if (!window.confirm(`¿Eliminar ${sem.id}?`)) return;
+        appState.semanas = appState.semanas.filter((item) => item.id !== sem.id);
+        saveState(appState);
+        renderHistorial();
+        showToast("Semana eliminada");
+      });
+
+      actions.appendChild(btnEdit);
+      actions.appendChild(btnDel);
+
+      card.appendChild(header);
+      card.appendChild(details);
+      card.appendChild(actions);
+      container.appendChild(card);
+    }
+  }
+
+  // Escalas salariales
+  const tbody = $("hist-escalas-body");
+  tbody.textContent = "";
+  const escalasDesc = [...appState.escalas].reverse();
+  if (escalasDesc.length === 0) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 3;
+    td.className = "muted";
+    td.textContent = "Sin escalas registradas.";
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+  } else {
+    for (const esc of escalasDesc) {
+      const tr = document.createElement("tr");
+      const tdF = document.createElement("td");
+      tdF.textContent = esc.fechaVigencia;
+      const tdB = document.createElement("td");
+      tdB.textContent = formatARS(esc.basicoHora);
+      const tdC = document.createElement("td");
+      tdC.textContent = formatARS(esc.colectivoUnitario);
+      tr.appendChild(tdF);
+      tr.appendChild(tdB);
+      tr.appendChild(tdC);
+      tbody.appendChild(tr);
+    }
+  }
+}
+
+function renderAjustes() {
+  if (!appState) return;
+  $("cfg-etiqueta").value = appState.config.etiqueta || "";
+  $("cfg-ingreso").value = appState.config.fechaIngreso || "";
+  $("cfg-antiguedad").value = String(appState.config.antiguedadAnualPct ?? 1);
+  $("cfg-colectivo-default").value = String(appState.config.diasColectivoDefault ?? 2);
+
+  const list = $("ajustes-escalas-list");
+  list.textContent = "";
+  const escalasDesc = [...appState.escalas].reverse();
+
+  for (const esc of escalasDesc) {
+    const row = document.createElement("div");
+    row.className = "week-item";
+
+    const top = document.createElement("div");
+    top.className = "week-item-header";
+
+    const label = document.createElement("span");
+    label.className = "week-item-title";
+    label.textContent = `Vigencia ${esc.fechaVigencia}`;
+
+    const val = document.createElement("span");
+    val.textContent = `Básico ${formatARS(esc.basicoHora)} · Col. ${formatARS(esc.colectivoUnitario)}`;
+
+    top.appendChild(label);
+    top.appendChild(val);
+
+    const btnDel = document.createElement("button");
+    btnDel.type = "button";
+    btnDel.className = "btn btn-danger btn-sm";
+    btnDel.textContent = "Eliminar escala";
+    btnDel.addEventListener("click", () => {
+      if (!window.confirm(`¿Eliminar escala del ${esc.fechaVigencia}?`)) return;
+      appState.escalas = appState.escalas.filter((e) => e.fechaVigencia !== esc.fechaVigencia);
+      saveState(appState);
+      renderAjustes();
+      showToast("Escala eliminada");
+    });
+
+    row.appendChild(top);
+    row.appendChild(btnDel);
+    list.appendChild(row);
+  }
+}
+
+function handleImportFile(file, mode) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const parsed = JSON.parse(String(reader.result));
+      const normalized = validateAndNormalizePayload(parsed);
+      const { state, stats } = mergeImport(appState, normalized, mode);
+      appState = state;
+      saveState(appState);
+      showWelcomeOrApp();
+      loadSelectedWeekIntoForm();
+      showToast(
+        `Importado: +${stats.semanasNuevas} sem. nuevas, ${stats.semanasActualizadas} act.`
+      );
+    } catch (err) {
+      console.error("[import] Error al importar JSON:", err);
+      showToast(err.message || "Error al leer el archivo JSON");
+    }
+  };
+  reader.readAsText(file, "UTF-8");
+}
+
+function handleExportJson() {
+  if (!appState) return;
+  const json = exportToJson(appState);
+  const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "sueldo-valeria-sync.json";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  showToast("Archivo sueldo-valeria-sync.json descargado");
+}
+
+function getUltimaEscalaLocal() {
+  if (!appState || !Array.isArray(appState.escalas) || appState.escalas.length === 0) {
+    return null;
+  }
+  const ordenadas = ordenarEscalas(appState.escalas);
+  return ordenadas[ordenadas.length - 1];
+}
+
+function isOficialAplicable(oficial) {
+  if (!oficial || !parsearFechaISO(oficial.fechaVigencia)) return false;
+  const basicoOficial = Number(oficial.basicoHora);
+  if (!Number.isFinite(basicoOficial) || basicoOficial <= 0) return false;
+
+  const ultima = getUltimaEscalaLocal();
+  if (!ultima) return true;
+  if (oficial.fechaVigencia > ultima.fechaVigencia) return true;
+  if (
+    oficial.fechaVigencia === ultima.fechaVigencia &&
+    basicoOficial !== Number(ultima.basicoHora)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+async function fetchEscalaOficial() {
+  const resp = await fetch("./data/escala-oficial.json", { cache: "no-store" });
+  if (!resp.ok) {
+    throw new Error(`HTTP ${resp.status}`);
+  }
+  const data = await resp.json();
+  if (!data || !parsearFechaISO(data.fechaVigencia) || !(Number(data.basicoHora) > 0)) {
+    throw new Error("Formato de escala oficial inválido.");
+  }
+  return data;
+}
+
+function aplicarEscalaOficial() {
+  if (!appState || !escalaOficialCache) return;
+  const ultima = getUltimaEscalaLocal();
+  const colectivoVigente = ultima ? Number(ultima.colectivoUnitario) || 0 : 0;
+  const now = new Date().toISOString();
+
+  const nueva = {
+    fechaVigencia: escalaOficialCache.fechaVigencia,
+    basicoHora: Number(escalaOficialCache.basicoHora),
+    colectivoUnitario: colectivoVigente,
+    updatedAt: now
+  };
+
+  const idx = appState.escalas.findIndex((e) => e.fechaVigencia === nueva.fechaVigencia);
+  if (idx >= 0) {
+    appState.escalas[idx] = nueva;
+  } else {
+    appState.escalas.push(nueva);
+  }
+  appState.escalas = ordenarEscalas(appState.escalas);
+  saveState(appState);
+
+  $("upacp-banner").classList.add("hidden");
+  $("upacp-status").classList.add("hidden");
+  updateLiveBreakdownAndHero();
+  if (activeTab === "ajustes") renderAjustes();
+  showToast(`Escala UPACP (${nueva.fechaVigencia}) aplicada`);
+}
+
+async function verificarEscalaUpacp(silent = false) {
+  const banner = $("upacp-banner");
+  const statusBox = $("upacp-status");
+  try {
+    const oficial = await fetchEscalaOficial();
+    escalaOficialCache = oficial;
+    const aplicable = isOficialAplicable(oficial);
+
+    if (aplicable) {
+      $("upacp-banner-text").textContent =
+        `Nueva escala UPACP disponible (${oficial.resolucion || "Oficial"}): ` +
+        `Básico ${formatARS(oficial.basicoHora)} vigente desde ${oficial.fechaVigencia}.`;
+      banner.classList.remove("hidden");
+    } else {
+      banner.classList.add("hidden");
+    }
+
+    if (!silent) {
+      statusBox.textContent = "";
+      const p = document.createElement("div");
+      p.style.marginBottom = aplicable ? "8px" : "0";
+      p.textContent = aplicable
+        ? `Actualización disponible: ${oficial.categoria || "UPACP"} — ${formatARS(oficial.basicoHora)}/h desde ${oficial.fechaVigencia} (${oficial.resolucion || "Vigente"}).`
+        : `Tu escala está al día con UPACP (${oficial.fechaVigencia}: ${formatARS(oficial.basicoHora)}/h).`;
+      statusBox.appendChild(p);
+
+      if (aplicable) {
+        const btnApply = document.createElement("button");
+        btnApply.type = "button";
+        btnApply.className = "btn btn-primary btn-sm";
+        btnApply.textContent = "Aplicar escala UPACP en 1 toque";
+        btnApply.addEventListener("click", aplicarEscalaOficial);
+        statusBox.appendChild(btnApply);
+      }
+      statusBox.classList.remove("hidden");
+    }
+  } catch (err) {
+    if (!silent) {
+      statusBox.textContent =
+        "No se pudo consultar la escala oficial UPACP (sin conexión o archivo aún no publicado).";
+      statusBox.classList.remove("hidden");
+      showToast("No se pudo verificar UPACP");
+    }
+  }
+}
+
+function initEvents() {
+  $("btn-theme-toggle").addEventListener("click", cycleTheme);
+
+  $("btn-exit-demo").addEventListener("click", () => {
+    clearState();
+    appState = null;
+    showWelcomeOrApp();
+    showToast("Saliste del Modo Demo");
+  });
+
+  // Bienvenida
+  $("btn-welcome-import").addEventListener("click", () => {
+    $("welcome-import-file").click();
+  });
+
+  $("welcome-import-file").addEventListener("change", (e) => {
+    const file = e.target.files?.[0];
+    handleImportFile(file, "replace");
+    e.target.value = "";
+  });
+
+  $("form-welcome-setup").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const now = new Date().toISOString();
+    const state = crearEstadoVacio();
+    state.config = {
+      etiqueta: $("setup-etiqueta").value.trim() || "Liquidación Laboral",
+      fechaIngreso: $("setup-ingreso").value,
+      antiguedadAnualPct: 1,
+      diasColectivoDefault: 2,
+      updatedAt: now
+    };
+    state.escalas = [
+      {
+        fechaVigencia: $("setup-vigencia").value,
+        basicoHora: Math.max(0, Number($("setup-basico").value) || 0),
+        colectivoUnitario: Math.max(0, Number($("setup-colectivo").value) || 0),
+        updatedAt: now
+      }
+    ];
+    appState = state;
+    saveState(appState);
+    showWelcomeOrApp();
+    loadSelectedWeekIntoForm();
+    showToast("Configuración inicial guardada");
+  });
+
+  $("btn-welcome-demo").addEventListener("click", () => {
+    appState = crearDatosDemo();
+    saveState(appState);
+    showWelcomeOrApp();
+    loadSelectedWeekIntoForm();
+    showToast("Modo Demo activado con datos ficticios");
+  });
+
+  // Navegación inferior
+  document.querySelectorAll(".nav-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  });
+
+  // Pestaña Liquidar
+  ["liq-mes", "liq-anio", "liq-semana"].forEach((id) => {
+    $(id).addEventListener("change", loadSelectedWeekIntoForm);
+  });
+  ["liq-fecha-inicio", "liq-horas", "liq-colectivos", "liq-bono", "liq-bono-nota", "liq-nota", "liq-pagada"].forEach((id) => {
+    $(id).addEventListener("input", updateLiveBreakdownAndHero);
+  });
+  $("btn-apply-upacp-banner").addEventListener("click", aplicarEscalaOficial);
+
+  $("form-semana").addEventListener("submit", (e) => {
+    e.preventDefault();
+    saveSemana(null);
+  });
+
+  $("btn-marcar-pagada").addEventListener("click", () => {
+    saveSemana(true);
+  });
+
+  // Pestaña WhatsApp
+  $("wa-modo").addEventListener("change", renderWhatsApp);
+  $("wa-periodo").addEventListener("change", renderWhatsApp);
+  $("btn-copy-wa").addEventListener("click", copyWhatsApp);
+
+  // Pestaña Historial
+  $("hist-anio").addEventListener("change", renderHistorial);
+  $("hist-mes").addEventListener("change", renderHistorial);
+
+  // Pestaña Ajustes
+  $("form-config").addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!appState) return;
+    appState.config = {
+      etiqueta: $("cfg-etiqueta").value.trim() || "Liquidación Laboral",
+      fechaIngreso: $("cfg-ingreso").value,
+      antiguedadAnualPct: Math.max(0, Number($("cfg-antiguedad").value) || 0),
+      diasColectivoDefault: Math.max(0, Number($("cfg-colectivo-default").value) || 0),
+      updatedAt: new Date().toISOString()
+    };
+    saveState(appState);
+    showWelcomeOrApp();
+    showToast("Configuración actualizada");
+  });
+
+  $("form-escala").addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!appState) return;
+    const fechaVigencia = $("esc-vigencia").value;
+    const basicoHora = Math.max(0, Number($("esc-basico").value) || 0);
+    const colectivoUnitario = Math.max(0, Number($("esc-colectivo").value) || 0);
+    const now = new Date().toISOString();
+
+    const idx = appState.escalas.findIndex((item) => item.fechaVigencia === fechaVigencia);
+    const item = { fechaVigencia, basicoHora, colectivoUnitario, updatedAt: now };
+    if (idx >= 0) {
+      appState.escalas[idx] = item;
+    } else {
+      appState.escalas.push(item);
+    }
+    appState.escalas = ordenarEscalas(appState.escalas);
+    saveState(appState);
+    renderAjustes();
+    $("form-escala").reset();
+    showToast("Escala salarial guardada");
+  });
+
+  $("btn-check-upacp").addEventListener("click", () => verificarEscalaUpacp(false));
+  $("btn-export-json").addEventListener("click", handleExportJson);
+  $("btn-import-json").addEventListener("click", () => $("ajustes-import-file").click());
+  $("ajustes-import-file").addEventListener("change", (e) => {
+    const file = e.target.files?.[0];
+    const mode = $("import-mode").value === "replace" ? "replace" : "merge";
+    handleImportFile(file, mode);
+    e.target.value = "";
+  });
+
+  $("btn-reset-all").addEventListener("click", () => {
+    if (!window.confirm("¿Seguro que querés borrar todos los datos locales de este dispositivo?")) {
+      return;
+    }
+    clearState();
+    appState = null;
+    showWelcomeOrApp();
+    showToast("Datos locales eliminados");
+  });
+}
+
+function bootstrap() {
+  applyTheme(loadThemePreference());
+  populateMesSelect($("liq-mes"), false);
+  populateMesSelect($("hist-mes"), true);
+
+  const hoy = new Date();
+  $("liq-mes").value = String(hoy.getMonth() + 1);
+  $("liq-anio").value = String(hoy.getFullYear());
+
+  appState = loadState();
+  initEvents();
+  registerServiceWorker();
+  showWelcomeOrApp();
+
+  if (appState) {
+    loadSelectedWeekIntoForm();
+    verificarEscalaUpacp(true);
+  }
+}
+
+document.addEventListener("DOMContentLoaded", bootstrap);

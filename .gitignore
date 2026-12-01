@@ -1,0 +1,24 @@
+# Excel y temporales de Office
+*.xlsx
+*.xlsm
+*.xls
+~$*.xlsx
+
+# Backups y archivos de sincronización con datos personales
+backups/
+*-sync.json
+sueldo-valeria-sync.json
+
+# Entorno y secretos
+.env
+.venv/
+venv/
+
+# Python y testing
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Sistema operativo
+.DS_Store
+Thumbs.db

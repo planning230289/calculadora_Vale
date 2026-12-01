@@ -1,0 +1,36 @@
+name: Actualizar Escala Oficial UPACP
+
+on:
+  schedule:
+    - cron: "0 12 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-upacp:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Ejecutar extractor UPACP
+        run: python tools/fetch_upacp.py
+
+      - name: Commit y push si hubo cambios en data/escala-oficial.json
+        run: |
+          if [ -n "$(git status --porcelain data/escala-oficial.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add data/escala-oficial.json
+            git commit -m "chore: actualizar escala oficial UPACP"
+            git push
+          else
+            echo "Sin cambios en data/escala-oficial.json"
+          fi
