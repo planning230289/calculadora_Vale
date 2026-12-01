@@ -97,22 +97,50 @@
     <section id="tab-liquidar" class="tab-panel hidden" aria-label="Liquidar semana y mes">
       <div class="card card-hero">
         <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
-          <div class="muted" id="hero-mes-label">Total Mensual</div>
-          <span id="hero-mes-badge" class="badge badge-pending hidden">Pendiente de pago</span>
+          <div class="muted" id="hero-mes-label">Total Pendiente de Pago</div>
+          <span id="hero-mes-badge" class="badge badge-paid">Al día</span>
         </div>
         <div class="hero-amount" id="hero-total-mensual">$ 0</div>
         <div class="hero-meta">
-          <span id="hero-suma-semanas">Suma semanal: $ 0</span>
-          <span id="hero-semanas-count">0 semanas</span>
+          <span id="hero-suma-semanas">Suma exacta: $ 0</span>
+          <span id="hero-semanas-count">0 semanas pendientes</span>
         </div>
         <div style="margin-top: 12px;">
-          <button type="button" id="btn-toggle-mes-pagado" class="btn btn-secondary btn-sm hidden">Marcar mes pagado</button>
+          <button type="button" id="btn-cerrar-pago" class="btn btn-secondary btn-sm hidden">Cerrar y Marcar Pago</button>
         </div>
       </div>
 
       <div id="upacp-banner" class="alert-box hidden" role="status">
         <div id="upacp-banner-text" style="margin-bottom: 8px; font-weight: 600;"></div>
         <button type="button" id="btn-apply-upacp-banner" class="btn btn-primary btn-sm">Aplicar escala UPACP en 1 toque</button>
+      </div>
+
+      <div class="card" id="card-pendientes">
+        <h2 class="card-title">Semanas pendientes</h2>
+        <div class="table-responsive">
+          <table>
+            <thead>
+              <tr>
+                <th>Fecha</th>
+                <th>Básico+Ant</th>
+                <th>Hs</th>
+                <th>Col.</th>
+                <th>Total</th>
+              </tr>
+            </thead>
+            <tbody id="pendientes-tbody"></tbody>
+          </table>
+        </div>
+        <div id="pendientes-resumen" class="breakdown-list" style="margin-top: 10px;">
+          <div class="breakdown-row">
+            <span>Suma exacta pendiente</span>
+            <strong id="pendientes-suma-exacta">$ 0</strong>
+          </div>
+          <div class="breakdown-row">
+            <span>Total redondeado (a $ 100)</span>
+            <strong class="breakdown-total" id="pendientes-total-redondeado">$ 0</strong>
+          </div>
+        </div>
       </div>
 
       <div class="card">
@@ -153,7 +181,7 @@
               <input type="number" id="liq-horas" min="0" step="0.25" placeholder="0" required>
             </div>
             <div class="form-group">
-              <label for="liq-colectivos">Días de colectivo</label>
+              <label for="liq-colectivos">Colectivos (transporte)</label>
               <input type="number" id="liq-colectivos" min="0" step="1" placeholder="0" required>
             </div>
           </div>
@@ -229,11 +257,12 @@
           <div class="form-group">
             <label for="wa-modo">Tipo de comprobante</label>
             <select id="wa-modo">
-              <option value="mensual" selected>Mensual (resumen del mes)</option>
+              <option value="pendiente" selected>Pendiente actual (todo lo sin pagar)</option>
+              <option value="mensual">Mensual (resumen del mes)</option>
               <option value="semanal">Semanal (semana seleccionada)</option>
             </select>
           </div>
-          <div class="form-group">
+          <div class="form-group" id="wa-periodo-group">
             <label for="wa-periodo">Período</label>
             <select id="wa-periodo"></select>
           </div>
@@ -250,6 +279,45 @@
     <!-- Pestaña 3: Historial -->
     <section id="tab-historial" class="tab-panel hidden" aria-label="Historial y escalas">
       <div class="card">
+        <h2 class="card-title">Aguinaldo (SAC)</h2>
+        <div class="form-grid keep-2">
+          <div class="form-group">
+            <label for="sac-anio">Año</label>
+            <select id="sac-anio"></select>
+          </div>
+          <div class="form-group">
+            <label for="sac-semestre">Semestre</label>
+            <select id="sac-semestre">
+              <option value="1">1&deg; Semestre (Ene&ndash;Jun)</option>
+              <option value="2">2&deg; Semestre (Jul&ndash;Dic)</option>
+            </select>
+          </div>
+        </div>
+        <div class="breakdown-list" id="sac-resumen">
+          <div class="breakdown-row">
+            <span>Mejor mes remunerativo</span>
+            <strong id="sac-mejor-mes">-</strong>
+          </div>
+          <div class="breakdown-row">
+            <span>Mayor remuneración (sin col.)</span>
+            <strong id="sac-remuneracion">$ 0</strong>
+          </div>
+          <div class="breakdown-row">
+            <span>Referencia mes (con col.)</span>
+            <strong id="sac-ref-colectivos">$ 0</strong>
+          </div>
+          <div class="breakdown-row">
+            <span>Aguinaldo exacto (50%)</span>
+            <strong id="sac-aguinaldo-exacto">$ 0</strong>
+          </div>
+          <div class="breakdown-row">
+            <span>Aguinaldo (50% redondeado)</span>
+            <strong class="breakdown-total" id="sac-aguinaldo-redondeado">$ 0</strong>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
         <h2 class="card-title">Semanas liquidadas</h2>
         <div class="form-grid keep-2">
           <div class="form-group">
@@ -260,6 +328,14 @@
             <label for="hist-mes">Filtrar mes</label>
             <select id="hist-mes"></select>
           </div>
+        </div>
+        <div class="form-group">
+          <label for="hist-estado">Estado de pago</label>
+          <select id="hist-estado">
+            <option value="all">Todas (Pendientes y Pagadas)</option>
+            <option value="pending">Solo Pendientes</option>
+            <option value="paid">Solo Pagadas (lotes cerrados)</option>
+          </select>
         </div>
         <div id="hist-semanas-list"></div>
       </div>
@@ -301,7 +377,7 @@
             </div>
           </div>
           <div class="form-group">
-            <label for="cfg-colectivo-default">Días de colectivo por defecto</label>
+            <label for="cfg-colectivo-default">Colectivos (transporte) por defecto</label>
             <input type="number" id="cfg-colectivo-default" min="0" step="1" required>
           </div>
           <button type="submit" class="btn btn-primary">Guardar configuración</button>

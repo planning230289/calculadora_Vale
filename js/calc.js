@@ -217,6 +217,58 @@ export function liquidarSemana(semana, config, escalas) {
 }
 
 /**
+ * Calcula el Aguinaldo (SAC) para un año y semestre (1: Ene-Jun, 2: Jul-Dic).
+ * Toma la mayor remuneración mensual (subtotalHoras + bono, sin colectivos) del semestre
+ * y calcula el 50% redondeado hacia arriba al múltiplo de 100.
+ * @param {Array} semanas
+ * @param {object} config
+ * @param {Array} escalas
+ * @param {number} anio
+ * @param {1 | 2} semestre
+ * @returns {object}
+ */
+export function calcularAguinaldoSAC(semanas, config, escalas, anio, semestre) {
+  const mesInicio = semestre === 1 ? 1 : 7;
+  const mesFin = semestre === 1 ? 6 : 12;
+  const porMes = new Map();
+
+  for (const s of semanas || []) {
+    if (s.anio !== anio || s.mes < mesInicio || s.mes > mesFin) continue;
+    const calc = liquidarSemana(s, config, escalas);
+    const prev = porMes.get(s.mes) || { mes: s.mes, remunerativo: 0, totalConColectivos: 0 };
+    prev.remunerativo = Number((prev.remunerativo + calc.subtotalHoras + calc.bono).toFixed(6));
+    prev.totalConColectivos = Number((prev.totalConColectivos + calc.totalSemana).toFixed(6));
+    porMes.set(s.mes, prev);
+  }
+
+  let mejorMes = null;
+  for (const info of porMes.values()) {
+    if (
+      !mejorMes ||
+      info.remunerativo > mejorMes.remunerativo ||
+      (info.remunerativo === mejorMes.remunerativo && info.mes > mejorMes.mes)
+    ) {
+      mejorMes = info;
+    }
+  }
+
+  const remuneracionMaxima = mejorMes ? Math.ceil(mejorMes.remunerativo) : 0;
+  const referenciaConColectivos = mejorMes ? Math.ceil(mejorMes.totalConColectivos) : 0;
+  const aguinaldoExacto = mejorMes ? Number((mejorMes.remunerativo / 2).toFixed(2)) : 0;
+  const aguinaldoRedondeado = redondearMultiplo100(aguinaldoExacto);
+
+  return {
+    anio,
+    semestre,
+    mejorMes: mejorMes ? mejorMes.mes : null,
+    remuneracionMaxima,
+    referenciaConColectivos,
+    aguinaldoExacto,
+    aguinaldoRedondeado
+  };
+}
+
+/**
  * Genera el ID canónico de una semana: "YYYY-MM-SN".
  * @param {number} anio
  * @param {number} mes

@@ -231,6 +231,11 @@ export function validateAndNormalizePayload(raw) {
         ? item.fechaInicio.trim()
         : "";
 
+    const fechaPago =
+      typeof item.fechaPago === "string" && parsearFechaISO(item.fechaPago)
+        ? item.fechaPago.trim()
+        : "";
+
     const updatedAt =
       typeof item.updatedAt === "string" && parseTimestamp(item.updatedAt) > 0
         ? item.updatedAt
@@ -247,7 +252,8 @@ export function validateAndNormalizePayload(raw) {
       bono: safeNonNegativeNumber(item.bono, 0),
       bonoNota: typeof item.bonoNota === "string" ? item.bonoNota.trim().slice(0, 120) : "",
       nota: typeof item.nota === "string" ? item.nota.trim().slice(0, 200) : "",
-      pagada: Boolean(item.pagada),
+      pagada: Boolean(item.pagada ?? item.pagado),
+      fechaPago,
       updatedAt
     };
 

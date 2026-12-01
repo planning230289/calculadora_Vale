@@ -255,6 +255,7 @@ def _parse_semanas_actuales(
                 "bono": 0,
                 "bonoNota": "",
                 "totalSemana": decimal_to_number(total_semana),
+                "pagada": False,
                 "origen": "actual",
                 "updatedAt": timestamp_iso,
             }
@@ -326,6 +327,7 @@ def _parse_bloque_historico(
             "bono": 0,
             "bonoNota": "",
             "totalSemana": decimal_to_number(total_semana),
+            "pagada": True,
             "origen": "historico",
             "updatedAt": timestamp_iso,
         }
@@ -372,6 +374,12 @@ def asignar_ids_semanas(semanas: list[dict[str, Any]]) -> list[dict[str, Any]]:
             bono_dec = Decimal("0")
         nuevo["bono"] = decimal_to_number(bono_dec)
         nuevo["bonoNota"] = str(nuevo.get("bonoNota") or "")
+        if "pagada" in nuevo:
+            nuevo["pagada"] = bool(nuevo["pagada"])
+        elif "pagado" in nuevo:
+            nuevo["pagada"] = bool(nuevo["pagado"])
+        else:
+            nuevo["pagada"] = nuevo.get("origen") == "historico"
         resultado.append(nuevo)
     return resultado
 
@@ -628,7 +636,7 @@ def run_sync(json_path: Path, excel_path: Path, backup_dir: Path) -> int:
             json_data = json.load(fh)
 
         create_backup(excel_path, backup_dir)
-        excel_data = export_excel_to_dict(excel_path)
+        excel_data = export_excel_to_dict(excel_path, timestamp_iso="1970-01-01T00:00:00Z")
         consolidated = merge_sync_payloads(excel_data, json_data)
         write_consolidated_to_excel(excel_path, consolidated)
 

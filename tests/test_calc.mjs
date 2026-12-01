@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  calcularAguinaldoSAC,
   calcularAniosAntiguedad,
   calcularTotalMensual,
   calcularTotalSemana,
@@ -131,4 +132,35 @@ test("validateAndNormalizePayload acepta numeroSemana, semana 6 (2024-04-S6) y r
   assert.equal(norm.semanas[0].id, "2024-04-S6");
   assert.equal(norm.semanas[0].semanaNro, 6);
   assert.equal(norm.semanas[0].bono, 0);
+});
+
+test("calcularAguinaldoSAC toma la mayor remuneracion mensual sin colectivos y calcula 50% redondeado", () => {
+  const config = { fechaIngreso: "2022-03-15", antiguedadAnualPct: 1 };
+  const escalas = [{ fechaVigencia: "2026-01-01", basicoHora: 4500, colectivoUnitario: 1200 }];
+  // valorHoraTotal = ceil(4500 * 1.04) = 4680
+  const semanas = [
+    { anio: 2026, mes: 8, semanaNro: 1, fechaInicio: "2026-08-03", horas: 10, diasColectivo: 2, bono: 0 },
+    { anio: 2026, mes: 9, semanaNro: 1, fechaInicio: "2026-09-07", horas: 20, diasColectivo: 2, bono: 5000 }
+  ];
+  const sac = calcularAguinaldoSAC(semanas, config, escalas, 2026, 2);
+  // Mes 9 remunerativo: 4680 * 20 + 5000 = 98600; 50% = 49300
+  assert.equal(sac.mejorMes, 9);
+  assert.equal(sac.remuneracionMaxima, 98600);
+  assert.equal(sac.aguinaldoExacto, 49300);
+  assert.equal(sac.aguinaldoRedondeado, 49300);
+});
+
+test("validateAndNormalizePayload respeta pagado: true cuando pagada no esta presente", () => {
+  const payload = {
+    schemaVersion: 1,
+    config: { etiqueta: "Test", fechaIngreso: "2022-03-15", antiguedadAnualPct: 1, diasColectivoDefault: 2 },
+    escalas: [{ fechaVigencia: "2024-01-01", basicoHora: 3000, colectivoUnitario: 1000 }],
+    semanas: [
+      { id: "2024-01-S1", anio: 2024, mes: 1, numeroSemana: 1, horas: 10, diasColectivo: 2, pagado: true },
+      { id: "2024-01-S2", anio: 2024, mes: 1, numeroSemana: 2, horas: 10, diasColectivo: 2, pagado: false }
+    ]
+  };
+  const norm = validateAndNormalizePayload(payload);
+  assert.equal(norm.semanas[0].pagada, true);
+  assert.equal(norm.semanas[1].pagada, false);
 });
