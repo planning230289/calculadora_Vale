@@ -1,6 +1,6 @@
-/* sw.js — Service Worker offline para assets estáticos con rutas relativas ./ */
+/* sw.js — Service Worker offline con estrategia network-first y rutas relativas ./ */
 
-const CACHE_NAME = "liquidacion-pwa-v1";
+const CACHE_NAME = "liquidacion-pwa-v2";
 const STATIC_ASSETS = [
   "./",
   "./index.html",
@@ -41,7 +41,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Network-first para escala oficial UPACP (siempre toma la última actualización si hay internet)
+  // Network-first para escala oficial UPACP (sin caché HTTP)
   if (url.pathname.endsWith("/data/escala-oficial.json") || url.pathname.endsWith("data/escala-oficial.json")) {
     event.respondWith(
       fetch(request, { cache: "no-store" })
@@ -57,17 +57,16 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  // Network-first con fallback a caché para assets estáticos (siempre toma la última versión online)
   event.respondWith(
-    caches.match(request).then((cached) => {
-      if (cached) return cached;
-      return fetch(request).then((response) => {
-        if (!response || response.status !== 200 || response.type !== "basic") {
-          return response;
+    fetch(request, { cache: "no-cache" })
+      .then((response) => {
+        if (response && response.status === 200 && response.type === "basic") {
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
         }
-        const clone = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
         return response;
-      });
-    })
+      })
+      .catch(() => caches.match(request))
   );
 });
