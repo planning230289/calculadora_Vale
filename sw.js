@@ -1,6 +1,6 @@
 /* sw.js — Service Worker offline con estrategia network-first y rutas relativas ./ */
 
-const CACHE_NAME = "liquidacion-pwa-v6";
+const CACHE_NAME = "liquidacion-pwa-v7";
 const STATIC_ASSETS = [
   "./",
   "./index.html",

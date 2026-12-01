@@ -504,7 +504,6 @@ function updateLiveBreakdownAndHero() {
 
   $("hero-mes-label").textContent = "Total Pendiente de Pago";
   $("hero-total-mensual").textContent = formatARS(totalRedondeado);
-  $("hero-suma-semanas").textContent = `Suma exacta: ${formatARS(sumaPendiente)}`;
   $("hero-semanas-count").textContent = rangoTxt;
 
   $("pendientes-horas-label").textContent = `Total Horas (${totalHorasAcum} hs)`;
@@ -521,7 +520,6 @@ function updateLiveBreakdownAndHero() {
     bonosRow.classList.add("hidden");
   }
 
-  $("pendientes-suma-exacta").textContent = formatARS(sumaPendiente);
   $("pendientes-total-redondeado").textContent = formatARS(totalRedondeado);
 
   const badge = $("hero-mes-badge");

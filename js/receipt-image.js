@@ -45,7 +45,7 @@ export async function generateReceiptPngBlob(receiptData) {
   const hasBonos = bonos.length > 0;
   const bonosBlockH = hasBonos ? 16 + bonoHeaderH + bonos.length * bonoRowH : 0;
 
-  const summaryRowsCount = 5 + (Number(resumen.totalBonos) > 0 ? 1 : 0);
+  const summaryRowsCount = 4 + (Number(resumen.totalBonos) > 0 ? 1 : 0);
   const summaryH = 24 + summaryRowsCount * 30 + 18;
 
   const height = 20 + headerH + 16 + tableHeaderH + Math.max(1, filas.length) * rowH + bonosBlockH + 16 + summaryH + 24;
@@ -216,8 +216,7 @@ export async function generateReceiptPngBlob(receiptData) {
   if (Number(resumen.totalBonos) > 0) {
     summaryItems.push(["Bonos / Aguinaldos", formatARSImage(resumen.totalBonos), false]);
   }
-  summaryItems.push(["Suma exacta", formatARSImage(resumen.sumaExacta), false]);
-  summaryItems.push(["Total redondeado (a $ 100)", formatARSImage(resumen.totalRedondeado), true]);
+  summaryItems.push(["Total", formatARSImage(resumen.totalRedondeado), true]);
 
   let sy = y + 22;
   for (const [label, val, highlight] of summaryItems) {
