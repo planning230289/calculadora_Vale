@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#0f766e">
   <meta name="description" content="Calculadora móvil offline-first para liquidación semanal, escalas salariales y comprobantes por WhatsApp.">
-  <title>Pagos semanales (Carga Semanal · Pago Mensual)</title>
+  <title>Pagos semanales (Carga semanal · Cierres por pago)</title>
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" type="image/png" sizes="192x192" href="./assets/icon-192.png">
   <link rel="apple-touch-icon" href="./assets/icon-192.png">
@@ -18,7 +18,7 @@
         <img src="./assets/icon-192.png" alt="Icono Liquidación" class="brand-icon" width="34" height="34">
         <div class="brand-titles">
           <h1 class="brand-title" id="header-etiqueta">Pagos semanales</h1>
-          <p class="brand-subtitle" id="header-subtitulo">Carga semanal · Pago mensual</p>
+          <p class="brand-subtitle" id="header-subtitulo">Carga semanal · Cierres por pago</p>
         </div>
       </div>
       <button type="button" id="btn-theme-toggle" class="btn btn-secondary btn-sm" aria-label="Cambiar tema claro u oscuro">
@@ -169,70 +169,41 @@
       </div>
 
       <div class="card">
-        <h2 class="card-title">Período y carga rápida</h2>
-        <form id="form-semana">
-          <div class="form-grid keep-2">
-            <div class="form-group">
-              <label for="liq-mes">Mes</label>
-              <select id="liq-mes" required></select>
-            </div>
-            <div class="form-group">
-              <label for="liq-anio">Año</label>
-              <input type="number" id="liq-anio" min="2000" max="2100" required>
-            </div>
-          </div>
+        <div class="card-header-row">
+          <h2 class="card-title" style="margin-bottom: 0;">Cargar semana</h2>
+          <span id="liq-periodo-badge" class="badge badge-period">-</span>
+        </div>
 
-          <div class="form-grid keep-2">
-            <div class="form-group">
-              <label for="liq-semana">N&deg; de semana</label>
-              <select id="liq-semana" required>
-                <option value="1">Semana 1</option>
-                <option value="2">Semana 2</option>
-                <option value="3">Semana 3</option>
-                <option value="4">Semana 4</option>
-                <option value="5">Semana 5</option>
-                <option value="6">Semana 6</option>
-              </select>
-            </div>
-            <div class="form-group">
-              <label for="liq-fecha-inicio">Fecha inicio (opcional)</label>
-              <input type="date" id="liq-fecha-inicio">
-            </div>
+        <div id="liq-modo-banner" class="modo-banner hidden" role="status">
+          <span id="liq-modo-banner-text" class="modo-banner-text"></span>
+          <button type="button" id="btn-cancelar-edicion" class="btn btn-secondary btn-sm hidden">Cancelar edición</button>
+        </div>
+
+        <form id="form-semana">
+          <div class="form-group">
+            <label for="liq-fecha-cierre">Fecha de cierre</label>
+            <input type="date" id="liq-fecha-cierre" required>
           </div>
 
           <div class="form-grid keep-2">
             <div class="form-group">
               <label for="liq-horas">Horas trabajadas</label>
-              <input type="number" id="liq-horas" min="0" step="0.25" placeholder="0" required>
+              <input type="number" id="liq-horas" min="0" step="0.25" placeholder="0">
             </div>
             <div class="form-group">
               <label for="liq-colectivos">Colectivos (transporte)</label>
-              <input type="number" id="liq-colectivos" min="0" step="1" placeholder="0" required>
+              <input type="number" id="liq-colectivos" min="0" step="1" placeholder="0">
             </div>
           </div>
 
-          <div class="form-grid keep-2">
-            <div class="form-group">
-              <label for="liq-bono">Monto del bono ($, opcional)</label>
-              <div class="input-with-prefix">
-                <span class="input-prefix" aria-hidden="true">$</span>
-                <input type="text" inputmode="decimal" id="liq-bono" placeholder="0,00">
-              </div>
-            </div>
-            <div class="form-group">
-              <label for="liq-bono-nota">Motivo del bono (texto, opcional)</label>
-              <input type="text" id="liq-bono-nota" maxlength="120" placeholder="Ej: Aguinaldo, premio, extra">
-            </div>
-          </div>
-
-          <div class="form-group">
-            <label for="liq-nota">Nota (opcional)</label>
-            <input type="text" id="liq-nota" maxlength="200" placeholder="Ej: Feriado, horas extra, etc.">
+          <div class="adicionales-wrap">
+            <div id="liq-adicionales-list" class="adicionales-list"></div>
+            <button type="button" id="btn-agregar-adicional" class="btn btn-secondary btn-sm">+ Agregar adicionales</button>
           </div>
 
           <div id="liq-alerta-escala" class="alert-box hidden"></div>
 
-          <div style="margin-top: 10px;">
+          <div style="margin-top: 12px;">
             <button type="submit" class="btn btn-primary" id="btn-guardar-semana">Guardar semana</button>
           </div>
         </form>
@@ -286,7 +257,7 @@
             <label for="wa-modo">Tipo de comprobante</label>
             <select id="wa-modo">
               <option value="pendiente" selected>Pendiente actual (todo lo sin pagar)</option>
-              <option value="mensual">Mensual (resumen del mes)</option>
+              <option value="pago">Cierre / Pago realizado</option>
               <option value="semanal">Semanal (semana seleccionada)</option>
             </select>
           </div>
@@ -546,6 +517,36 @@
       <span>Ajustes</span>
     </button>
   </nav>
+
+  <div id="modal-cerrar-pago" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-cerrar-titulo">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 class="modal-title" id="modal-cerrar-titulo">Cerrar y marcar pago</h2>
+        <button type="button" id="btn-modal-cerrar-x" class="btn-icon-close" aria-label="Cerrar">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="cerrar-hasta-semana">Incluir hasta la semana</label>
+          <select id="cerrar-hasta-semana"></select>
+        </div>
+        <div id="modal-cerrar-resumen" class="modal-resumen">
+          <div class="breakdown-row">
+            <span>Semanas incluidas</span>
+            <strong id="modal-cerrar-count">0 semanas</strong>
+          </div>
+          <div id="modal-cerrar-lista" class="modal-semanas-preview"></div>
+          <div class="breakdown-row" style="border-bottom: none; padding-bottom: 0;">
+            <span>Total a pagar (redondeado)</span>
+            <strong class="breakdown-total" id="modal-cerrar-total">$ 0</strong>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-modal-cerrar-cancel" class="btn btn-secondary">Cancelar</button>
+        <button type="button" id="btn-modal-cerrar-confirm" class="btn btn-primary">Confirmar y generar WhatsApp</button>
+      </div>
+    </div>
+  </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 

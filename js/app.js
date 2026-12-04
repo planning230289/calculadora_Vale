@@ -9,9 +9,13 @@ import {
   generarIdSemana,
   liquidarSemana,
   parsearFechaISO,
-  redondearMultiplo100
+  recalcularNumeracionSemanas,
+  redondearMultiplo100,
+  resolverFechaReferencia,
+  resumirAdicionales
 } from "./calc.js";
 import {
+  agruparPagosCerrados,
   clearState,
   crearEstadoVacio,
   exportToJson,
@@ -19,7 +23,6 @@ import {
   loadThemePreference,
   mergeImport,
   ordenarEscalas,
-  ordenarSemanas,
   saveState,
   saveThemePreference,
   validateAndNormalizePayload
@@ -52,6 +55,8 @@ let currentWaReceiptData = null;
 let currentWaImageUrl = null;
 let ghSyncTimer = null;
 let isGhSyncing = false;
+let editingWeekId = null;
+let pendingWaPeriodoSelect = "";
 
 const $ = (id) => document.getElementById(id);
 
@@ -324,8 +329,8 @@ function showWelcomeOrApp() {
 
   $("header-etiqueta").textContent = appState.config.etiqueta || "Pagos semanales";
   $("header-subtitulo").textContent = appState.config.fechaIngreso
-    ? `Ingreso: ${appState.config.fechaIngreso} · Pago mensual`
-    : "Carga semanal · Pago mensual";
+    ? `Ingreso: ${appState.config.fechaIngreso} · Cierres por pago`
+    : "Carga semanal · Cierres por pago";
 
   switchTab(activeTab);
 }
@@ -345,123 +350,253 @@ function switchTab(tabName) {
   if (tabName === "ajustes") renderAjustes();
 }
 
-function ensureSemanaOption(semanaNro) {
-  const semSelect = $("liq-semana");
-  const semVal = String(semanaNro);
-  if (![...semSelect.options].some((o) => o.value === semVal)) {
-    const opt = document.createElement("option");
-    opt.value = semVal;
-    opt.textContent = `Semana ${semVal}`;
-    semSelect.appendChild(opt);
+function createAdicionalRow(concepto = "", monto = 0) {
+  const row = document.createElement("div");
+  row.className = "adicional-row";
+
+  const conceptoInput = document.createElement("input");
+  conceptoInput.type = "text";
+  conceptoInput.className = "adicional-concepto";
+  conceptoInput.maxLength = 80;
+  conceptoInput.placeholder = "Concepto (ej: Premio, Viático)";
+  conceptoInput.value = concepto || "";
+
+  const montoWrap = document.createElement("div");
+  montoWrap.className = "input-with-prefix adicional-monto-wrap";
+
+  const prefix = document.createElement("span");
+  prefix.className = "input-prefix";
+  prefix.setAttribute("aria-hidden", "true");
+  prefix.textContent = "$";
+
+  const montoInput = document.createElement("input");
+  montoInput.type = "text";
+  montoInput.inputMode = "decimal";
+  montoInput.className = "adicional-monto";
+  montoInput.placeholder = "0,00";
+  if (monto > 0) {
+    montoInput.value = formatInputCurrency(monto, true);
   }
-  semSelect.value = semVal;
+
+  montoWrap.appendChild(prefix);
+  montoWrap.appendChild(montoInput);
+
+  const btnRemove = document.createElement("button");
+  btnRemove.type = "button";
+  btnRemove.className = "btn btn-danger btn-sm btn-remove-adicional";
+  btnRemove.setAttribute("aria-label", "Quitar adicional");
+  btnRemove.textContent = "\u00D7";
+
+  conceptoInput.addEventListener("input", updateLiveBreakdownAndHero);
+  bindCurrencyInput(montoInput, { allowEmptyZero: true, onInput: updateLiveBreakdownAndHero });
+  btnRemove.addEventListener("click", () => {
+    row.remove();
+    updateLiveBreakdownAndHero();
+  });
+
+  row.appendChild(conceptoInput);
+  row.appendChild(montoWrap);
+  row.appendChild(btnRemove);
+  return row;
+}
+
+function getAdicionalesFromForm() {
+  const list = $("liq-adicionales-list");
+  if (!list) return [];
+  const items = [];
+  for (const row of list.querySelectorAll(".adicional-row")) {
+    const concepto = row.querySelector(".adicional-concepto")?.value.trim() || "";
+    const monto = parseFormattedNumber(row.querySelector(".adicional-monto")?.value || "");
+    if (monto > 0) {
+      items.push({ concepto, monto });
+    }
+  }
+  return items;
+}
+
+function setAdicionalesInForm(adicionales = [], bonoFallback = 0, bonoNotaFallback = "") {
+  const list = $("liq-adicionales-list");
+  if (!list) return;
+  list.textContent = "";
+  if (Array.isArray(adicionales) && adicionales.length > 0) {
+    for (const item of adicionales) {
+      if (Number(item?.monto) > 0) {
+        list.appendChild(createAdicionalRow(item.concepto || "", Number(item.monto)));
+      }
+    }
+  } else if (Number(bonoFallback) > 0) {
+    list.appendChild(createAdicionalRow(bonoNotaFallback || "Bono", Number(bonoFallback)));
+  }
+}
+
+function calcularPeriodoProyectado(fechaCierre) {
+  const parsed = parsearFechaISO(fechaCierre);
+  if (!parsed || !appState) return null;
+
+  if (editingWeekId) {
+    const simuladas = appState.semanas.map((s) =>
+      s.id === editingWeekId ? { ...s, fechaInicio: fechaCierre, _editTarget: true } : s
+    );
+    const recalc = recalcularNumeracionSemanas(simuladas);
+    const target = recalc.find((s) => s._editTarget);
+    if (target) {
+      return { anio: target.anio, mes: target.mes, semanaNro: target.semanaNro };
+    }
+  }
+
+  const existente = appState.semanas.find((s) => s.fechaInicio === fechaCierre);
+  if (existente) {
+    return { anio: existente.anio, mes: existente.mes, semanaNro: existente.semanaNro };
+  }
+
+  const simuladas = [
+    ...appState.semanas,
+    { id: "__draft__", anio: parsed.anio, mes: parsed.mes, semanaNro: 99, fechaInicio: fechaCierre }
+  ];
+  const recalc = recalcularNumeracionSemanas(simuladas);
+  const target = recalc.find((s) => s.fechaInicio === fechaCierre);
+  return target
+    ? { anio: target.anio, mes: target.mes, semanaNro: target.semanaNro }
+    : { anio: parsed.anio, mes: parsed.mes, semanaNro: 1 };
+}
+
+function updateModoBannerAndBadge() {
+  if (!appState) return;
+  const fechaCierre = $("liq-fecha-cierre")?.value || "";
+  const badge = $("liq-periodo-badge");
+  const banner = $("liq-modo-banner");
+  const bannerText = $("liq-modo-banner-text");
+  const btnCancel = $("btn-cancelar-edicion");
+  const btnGuardar = $("btn-guardar-semana");
+
+  const periodo = calcularPeriodoProyectado(fechaCierre);
+  if (badge) {
+    badge.textContent = periodo
+      ? `${MESES[periodo.mes - 1]} ${periodo.anio} \u00B7 Semana ${periodo.semanaNro}`
+      : "-";
+  }
+
+  if (!banner || !bannerText || !btnCancel || !btnGuardar) return;
+
+  banner.classList.remove("is-sum", "is-edit");
+  if (editingWeekId) {
+    banner.classList.remove("hidden");
+    banner.classList.add("is-edit");
+    btnCancel.classList.remove("hidden");
+    bannerText.textContent = `Modo edición (${editingWeekId}): al guardar se reemplazará esta semana.`;
+    btnGuardar.textContent = "Actualizar semana";
+    return;
+  }
+
+  const existing = fechaCierre
+    ? appState.semanas.find((s) => s.fechaInicio === fechaCierre)
+    : null;
+  if (existing) {
+    banner.classList.remove("hidden");
+    banner.classList.add("is-sum");
+    btnCancel.classList.add("hidden");
+    bannerText.textContent =
+      `Ya hay ${existing.horas} hs \u00B7 ${existing.diasColectivo} col. \u00B7 ${formatARS(existing.bono || 0)} en esta fecha. Lo que ingreses se sumará.`;
+    btnGuardar.textContent = "Sumar a esta semana";
+    return;
+  }
+
+  banner.classList.add("hidden");
+  btnCancel.classList.add("hidden");
+  bannerText.textContent = "";
+  btnGuardar.textContent = "Guardar semana";
 }
 
 function prepararProximaSemana() {
   if (!appState) return;
-  const hoy = new Date();
-  let targetAnio = hoy.getFullYear();
-  let targetMes = hoy.getMonth() + 1;
-  let targetSem = 1;
-  let targetFecha = "";
+  editingWeekId = null;
+  let targetFecha = hoyISO();
 
-  if (appState.semanas.length > 0) {
-    const ultima = appState.semanas[appState.semanas.length - 1];
-    if (ultima.fechaInicio && parsearFechaISO(ultima.fechaInicio)) {
-      targetFecha = sumarDiasISO(ultima.fechaInicio, 7);
-      const p = parsearFechaISO(targetFecha);
-      if (p) {
-        targetAnio = p.anio;
-        targetMes = p.mes;
-        const delMes = appState.semanas.filter((s) => s.anio === targetAnio && s.mes === targetMes);
-        const maxSem = delMes.reduce((m, s) => Math.max(m, s.semanaNro), 0);
-        targetSem = Math.min(9, maxSem + 1);
-      }
-    } else {
-      targetAnio = ultima.anio;
-      targetMes = ultima.mes;
-      targetSem = ultima.semanaNro + 1;
-      if (targetSem > 5) {
-        targetSem = 1;
-        targetMes += 1;
-        if (targetMes > 12) {
-          targetMes = 1;
-          targetAnio += 1;
-        }
-      }
-    }
+  const conFecha = appState.semanas.filter((s) => s.fechaInicio && parsearFechaISO(s.fechaInicio));
+  if (conFecha.length > 0) {
+    const ultima = conFecha[conFecha.length - 1];
+    const siguiente = sumarDiasISO(ultima.fechaInicio, 7);
+    if (siguiente) targetFecha = siguiente;
   }
 
-  $("liq-anio").value = String(targetAnio);
-  $("liq-mes").value = String(targetMes);
-  ensureSemanaOption(targetSem);
-  $("liq-fecha-inicio").value = targetFecha;
+  $("liq-fecha-cierre").value = targetFecha;
   $("liq-horas").value = "";
-  $("liq-colectivos").value = String(appState.config.diasColectivoDefault ?? 2);
-  $("liq-bono").value = "";
-  $("liq-bono-nota").value = "";
-  $("liq-nota").value = "";
+  const yaExiste = appState.semanas.some((s) => s.fechaInicio === targetFecha);
+  $("liq-colectivos").value = yaExiste ? "" : String(appState.config.diasColectivoDefault ?? 2);
+  setAdicionalesInForm([]);
   updateLiveBreakdownAndHero();
 }
 
+function onFechaCierreChange() {
+  if (!appState) return;
+  if (!editingWeekId) {
+    const fechaCierre = $("liq-fecha-cierre").value;
+    const existing = fechaCierre
+      ? appState.semanas.find((s) => s.fechaInicio === fechaCierre)
+      : null;
+    if (existing) {
+      $("liq-horas").value = "";
+      $("liq-colectivos").value = "";
+      setAdicionalesInForm([]);
+    } else if ($("liq-colectivos").value === "") {
+      $("liq-colectivos").value = String(appState.config.diasColectivoDefault ?? 2);
+    }
+  }
+  updateLiveBreakdownAndHero();
+}
+
+function enterEditMode(sem) {
+  if (!sem) return;
+  editingWeekId = sem.id;
+  $("liq-fecha-cierre").value = sem.fechaInicio || resolverFechaReferencia(sem.anio, sem.mes, "");
+  $("liq-horas").value = String(sem.horas ?? 0);
+  $("liq-colectivos").value = String(sem.diasColectivo ?? 0);
+  setAdicionalesInForm(sem.adicionales, sem.bono, sem.bonoNota);
+  updateLiveBreakdownAndHero();
+}
+
+function cancelEditMode() {
+  prepararProximaSemana();
+  showToast("Edición cancelada");
+}
+
 function getFormSemanaDraft() {
-  const anio = Math.trunc(Number($("liq-anio").value)) || new Date().getFullYear();
-  const mes = Math.trunc(Number($("liq-mes").value)) || new Date().getMonth() + 1;
-  const semanaNro = Math.trunc(Number($("liq-semana").value)) || 1;
-  const fechaInicio = $("liq-fecha-inicio").value || "";
+  const fechaCierre = $("liq-fecha-cierre").value || "";
+  const periodo = calcularPeriodoProyectado(fechaCierre);
+  const parsed = parsearFechaISO(fechaCierre);
+  const anio = periodo?.anio || parsed?.anio || new Date().getFullYear();
+  const mes = periodo?.mes || parsed?.mes || new Date().getMonth() + 1;
+  const semanaNro = periodo?.semanaNro || 1;
   const horas = Math.max(0, Number($("liq-horas").value) || 0);
   const diasColectivo = Math.max(0, Number($("liq-colectivos").value) || 0);
-  const bono = parseFormattedNumber($("liq-bono").value);
-  const bonoNota = $("liq-bono-nota").value.trim();
-  const nota = $("liq-nota").value.trim();
+  const adicionales = getAdicionalesFromForm();
+  const resumenAdic = resumirAdicionales(adicionales);
   const id = generarIdSemana(anio, mes, semanaNro);
 
-  const existing = appState?.semanas?.find((s) => s.id === id);
+  const existing = editingWeekId
+    ? appState?.semanas?.find((s) => s.id === editingWeekId)
+    : null;
 
   return {
     id,
     anio,
     mes,
     semanaNro,
-    fechaInicio,
+    fechaInicio: fechaCierre,
     horas,
     diasColectivo,
-    bono,
-    bonoNota,
-    nota,
+    adicionales: resumenAdic.adicionales,
+    bono: resumenAdic.bono,
+    bonoNota: resumenAdic.bonoNota,
+    nota: existing?.nota || "",
     pagada: existing ? Boolean(existing.pagada) : false,
     fechaPago: existing?.fechaPago || ""
   };
 }
 
-function loadSelectedWeekIntoForm() {
-  if (!appState) return;
-  const anio = Math.trunc(Number($("liq-anio").value));
-  const mes = Math.trunc(Number($("liq-mes").value));
-  const semanaNro = Math.trunc(Number($("liq-semana").value));
-  const id = generarIdSemana(anio, mes, semanaNro);
-
-  const existing = appState.semanas.find((s) => s.id === id);
-  if (existing) {
-    $("liq-fecha-inicio").value = existing.fechaInicio || "";
-    $("liq-horas").value = String(existing.horas);
-    $("liq-colectivos").value = String(existing.diasColectivo);
-    $("liq-bono").value = existing.bono ? formatInputCurrency(existing.bono, true) : "";
-    $("liq-bono-nota").value = existing.bonoNota || "";
-    $("liq-nota").value = existing.nota || "";
-  } else {
-    $("liq-fecha-inicio").value = "";
-    $("liq-horas").value = "";
-    $("liq-colectivos").value = String(appState.config.diasColectivoDefault ?? 2);
-    $("liq-bono").value = "";
-    $("liq-bono-nota").value = "";
-    $("liq-nota").value = "";
-  }
-  updateLiveBreakdownAndHero();
-}
-
 function updateLiveBreakdownAndHero() {
   if (!appState) return;
+  updateModoBannerAndBadge();
   const draft = getFormSemanaDraft();
   const calc = liquidarSemana(draft, appState.config, appState.escalas);
 
@@ -514,10 +649,7 @@ function updateLiveBreakdownAndHero() {
   bonosListEl.textContent = "";
 
   const openWeekForEdit = (sem) => {
-    $("liq-anio").value = String(sem.anio);
-    $("liq-mes").value = String(sem.mes);
-    ensureSemanaOption(sem.semanaNro);
-    loadSelectedWeekIntoForm();
+    enterEditMode(sem);
     $("liq-horas").focus();
   };
 
@@ -665,27 +797,106 @@ function renderLiquidar() {
   updateLiveBreakdownAndHero();
 }
 
-function cerrarPagoPendiente() {
+function generarPagoId() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  const ss = String(d.getSeconds()).padStart(2, "0");
+  const base = `pago-${y}${m}${day}-${hh}${mm}${ss}`;
+
+  const existentes = new Set(
+    (appState?.semanas || []).map((s) => s.pagoId).filter(Boolean)
+  );
+  if (!existentes.has(base)) return base;
+  let seq = 2;
+  while (existentes.has(`${base}-${seq}`)) {
+    seq += 1;
+  }
+  return `${base}-${seq}`;
+}
+
+function getSemanasPendientesIncluidasHasta(hastaId) {
+  if (!appState) return [];
+  const pendientes = appState.semanas.filter((s) => !s.pagada);
+  if (pendientes.length === 0) return [];
+  const idx = pendientes.findIndex((s) => s.id === hastaId);
+  const corte = idx >= 0 ? idx : pendientes.length - 1;
+  return pendientes.slice(0, corte + 1);
+}
+
+function actualizarResumenModalCerrar() {
+  if (!appState) return;
+  const select = $("cerrar-hasta-semana");
+  const incluidas = getSemanasPendientesIncluidasHasta(select.value);
+  const listaEl = $("modal-cerrar-lista");
+  listaEl.textContent = "";
+
+  let suma = 0;
+  for (const s of incluidas) {
+    const calc = liquidarSemana(s, appState.config, appState.escalas);
+    suma += calc.totalSemana;
+    const item = document.createElement("div");
+    item.className = "modal-semana-item";
+    const fechaTxt = s.fechaInicio ? formatFechaCorta(s.fechaInicio) : `Sem ${s.semanaNro}`;
+    const label = document.createElement("span");
+    label.textContent = `${fechaTxt} (S${s.semanaNro} · ${MESES[s.mes - 1]})`;
+    const monto = document.createElement("strong");
+    monto.textContent = formatARS(calc.totalSemana);
+    item.appendChild(label);
+    item.appendChild(monto);
+    listaEl.appendChild(item);
+  }
+
+  const totalRed = calcularTotalMensual(suma);
+  $("modal-cerrar-count").textContent = `${incluidas.length} ${incluidas.length === 1 ? "semana" : "semanas"}`;
+  $("modal-cerrar-total").textContent = formatARS(totalRed);
+}
+
+function abrirModalCerrarPago() {
   if (!appState) return;
   const pendientes = appState.semanas.filter((s) => !s.pagada);
   if (pendientes.length === 0) return;
 
-  let suma = 0;
+  const select = $("cerrar-hasta-semana");
+  select.textContent = "";
   for (const s of pendientes) {
-    suma += liquidarSemana(s, appState.config, appState.escalas).totalSemana;
+    const calc = liquidarSemana(s, appState.config, appState.escalas);
+    const fechaTxt = s.fechaInicio ? formatFechaCorta(s.fechaInicio) : `Sem ${s.semanaNro}`;
+    const opt = document.createElement("option");
+    opt.value = s.id;
+    opt.textContent = `${fechaTxt} (S${s.semanaNro} · ${MESES[s.mes - 1]} ${s.anio}) — ${formatARS(calc.totalSemana)}`;
+    select.appendChild(opt);
   }
-  const totalRed = calcularTotalMensual(suma);
+  select.value = pendientes[pendientes.length - 1].id;
+  actualizarResumenModalCerrar();
+  $("modal-cerrar-pago").classList.remove("hidden");
+  select.focus();
+}
 
-  if (!window.confirm(`¿Cerrar y marcar como pagadas ${pendientes.length} semana(s) por ${formatARS(totalRed)}?`)) {
+function cerrarModalCerrarPago() {
+  $("modal-cerrar-pago").classList.add("hidden");
+}
+
+function confirmarCerrarPago() {
+  if (!appState) return;
+  const hastaId = $("cerrar-hasta-semana").value;
+  const incluidas = getSemanasPendientesIncluidasHasta(hastaId);
+  if (incluidas.length === 0) {
+    cerrarModalCerrarPago();
     return;
   }
 
+  const incluidasIds = new Set(incluidas.map((s) => s.id));
   const now = new Date().toISOString();
   const fechaPago = hoyISO();
+  const pagoId = generarPagoId();
 
   appState.semanas = appState.semanas.map((s) => {
-    if (!s.pagada) {
-      return { ...s, pagada: true, fechaPago, updatedAt: now };
+    if (!s.pagada && incluidasIds.has(s.id)) {
+      return { ...s, pagada: true, fechaPago, pagoId, updatedAt: now };
     }
     return s;
   });
@@ -693,29 +904,86 @@ function cerrarPagoPendiente() {
   saveState(appState);
   prepararProximaSemana();
   scheduleAutoGitHubSync();
-  showToast(`Pago cerrado (${pendientes.length} semanas marcadas como pagadas)`);
+  cerrarModalCerrarPago();
+  showToast(`Pago cerrado (${incluidas.length} ${incluidas.length === 1 ? "semana marcada" : "semanas marcadas"} como pagadas)`);
+
+  $("wa-modo").value = "pago";
+  pendingWaPeriodoSelect = pagoId;
+  switchTab("whatsapp");
 }
 
 function saveSemana() {
   if (!appState) return;
-  const draft = getFormSemanaDraft();
+  const fechaCierre = $("liq-fecha-cierre").value.trim();
+  if (!parsearFechaISO(fechaCierre)) {
+    showToast("Ingresá una fecha de cierre válida");
+    return;
+  }
+
+  const horasInput = Math.max(0, Number($("liq-horas").value) || 0);
+  const colInput = Math.max(0, Number($("liq-colectivos").value) || 0);
+  const adicionalesInput = getAdicionalesFromForm();
+  const tieneAdicional = adicionalesInput.some((a) => a.monto > 0);
+
+  if (horasInput <= 0 && colInput <= 0 && !tieneAdicional) {
+    showToast("Ingresá horas, colectivos o algún adicional");
+    return;
+  }
 
   const now = new Date().toISOString();
-  const idx = appState.semanas.findIndex((s) => s.id === draft.id);
-  const record = { ...draft, updatedAt: now };
+  const draft = getFormSemanaDraft();
 
-  if (idx >= 0) {
-    appState.semanas[idx] = record;
-  } else {
-    appState.semanas.push(record);
-  }
-  appState.semanas = ordenarSemanas(appState.semanas);
-  saveState(appState);
-  if (idx < 0) {
+  if (editingWeekId) {
+    const idx = appState.semanas.findIndex((s) => s.id === editingWeekId);
+    const record = { ...draft, updatedAt: now };
+    if (idx >= 0) {
+      appState.semanas[idx] = record;
+    } else {
+      appState.semanas.push(record);
+    }
+    appState.semanas = recalcularNumeracionSemanas(appState.semanas);
+    editingWeekId = null;
+    saveState(appState);
     prepararProximaSemana();
-  } else {
-    updateLiveBreakdownAndHero();
+    scheduleAutoGitHubSync();
+    showToast("Semana actualizada correctamente");
+    return;
   }
+
+  const existingIdx = appState.semanas.findIndex((s) => s.fechaInicio === fechaCierre);
+  if (existingIdx >= 0) {
+    const prev = appState.semanas[existingIdx];
+    const prevAdicionales =
+      Array.isArray(prev.adicionales) && prev.adicionales.length > 0
+        ? prev.adicionales.map((a) => ({ concepto: a.concepto || "", monto: Number(a.monto) || 0 }))
+        : Number(prev.bono) > 0
+          ? [{ concepto: prev.bonoNota || "Bono previo", monto: Number(prev.bono) }]
+          : [];
+
+    const combinedAdicionales = [...prevAdicionales, ...draft.adicionales];
+    const combinedResumen = resumirAdicionales(combinedAdicionales);
+
+    appState.semanas[existingIdx] = {
+      ...prev,
+      horas: Number(((Number(prev.horas) || 0) + horasInput).toFixed(4)),
+      diasColectivo: Number(((Number(prev.diasColectivo) || 0) + colInput).toFixed(4)),
+      adicionales: combinedResumen.adicionales,
+      bono: combinedResumen.bono,
+      bonoNota: combinedResumen.bonoNota,
+      updatedAt: now
+    };
+    appState.semanas = recalcularNumeracionSemanas(appState.semanas);
+    saveState(appState);
+    prepararProximaSemana();
+    scheduleAutoGitHubSync();
+    showToast("Valores sumados a la semana");
+    return;
+  }
+
+  appState.semanas.push({ ...draft, updatedAt: now });
+  appState.semanas = recalcularNumeracionSemanas(appState.semanas);
+  saveState(appState);
+  prepararProximaSemana();
   scheduleAutoGitHubSync();
   showToast("Semana guardada correctamente");
 }
@@ -824,6 +1092,58 @@ async function updateWaImagePreview() {
   }
 }
 
+function calcularTotalGrupoSemanas(semanasList) {
+  let suma = 0;
+  for (const s of semanasList) {
+    suma += liquidarSemana(s, appState.config, appState.escalas).totalSemana;
+  }
+  return calcularTotalMensual(suma);
+}
+
+function renderComprobanteSemanas(semanasList, { saludo, fechaPago = "", totalLabel = "Total a pagar", subtituloPrefijo = "Detalle de pagos" }) {
+  let suma = 0;
+  const bonosDetalle = [];
+  const detalle = semanasList.map((s) => {
+    const calc = liquidarSemana(s, appState.config, appState.escalas);
+    const totalSinBono = Number((calc.totalSemana - calc.bono).toFixed(2));
+    suma += calc.totalSemana;
+    const fechaTxt = s.fechaInicio ? formatFechaCorta(s.fechaInicio) : `Sem ${s.semanaNro}`;
+    if (calc.bono > 0) {
+      const motivo = calc.bonoNota || "Bono extraordinario";
+      bonosDetalle.push(`- ${fechaTxt}: ${formatARS(calc.bono)} (${motivo.toUpperCase()})`);
+    }
+    return `- ${fechaTxt}: ${calc.horas} hs + ${calc.diasColectivo} col. = ${formatARS(totalSinBono)}`;
+  });
+
+  const primera = semanasList[0];
+  const ultima = semanasList[semanasList.length - 1];
+  const f1 = primera.fechaInicio ? formatFechaCorta(primera.fechaInicio) : primera.id;
+  const f2 = ultima.fechaInicio ? formatFechaCorta(ultima.fechaInicio) : ultima.id;
+  const rango = semanasList.length === 1 ? f1 : `${f1} al ${f2}`;
+  const totalRedondeado = calcularTotalMensual(suma);
+
+  const lineas = [
+    saludo,
+    fechaPago ? `Fecha de pago: ${formatFechaCorta(fechaPago)}` : null,
+    `Periodo: (${rango})`,
+    ...detalle,
+    ...bonosDetalle,
+    "",
+    `*${totalLabel} : ${formatARS(totalRedondeado)}*`
+  ].filter((line) => line !== null);
+
+  $("wa-preview").textContent = lineas.join("\n");
+  const subtitulo = fechaPago
+    ? `${subtituloPrefijo} · Pago ${formatFechaCorta(fechaPago)} (${rango})`
+    : `${subtituloPrefijo} (${rango})`;
+  currentWaReceiptData = buildReceiptData(
+    appState.config.etiqueta || "Pagos semanales",
+    subtitulo,
+    semanasList
+  );
+  updateWaImagePreview();
+}
+
 function renderWhatsApp() {
   if (!appState) return;
   const modo = $("wa-modo").value;
@@ -841,41 +1161,11 @@ function renderWhatsApp() {
       updateWaImagePreview();
       return;
     }
-    let suma = 0;
-    const bonosDetalle = [];
-    const detalle = pendientes.map((s) => {
-      const calc = liquidarSemana(s, appState.config, appState.escalas);
-      const totalSinBono = Number((calc.totalSemana - calc.bono).toFixed(2));
-      suma += calc.totalSemana;
-      const fechaTxt = s.fechaInicio ? formatFechaCorta(s.fechaInicio) : `Sem ${s.semanaNro}`;
-      if (calc.bono > 0) {
-        const motivo = calc.bonoNota || "Bono extraordinario";
-        bonosDetalle.push(`- ${fechaTxt}: ${formatARS(calc.bono)} (${motivo.toUpperCase()})`);
-      }
-      return `- ${fechaTxt}: ${calc.horas} hs + ${calc.diasColectivo} col. = ${formatARS(totalSinBono)}`;
+    renderComprobanteSemanas(pendientes, {
+      saludo: "Buenas, paso el detalle de pago:",
+      totalLabel: "Total a pagar",
+      subtituloPrefijo: "Detalle de pagos"
     });
-    const primera = pendientes[0];
-    const ultima = pendientes[pendientes.length - 1];
-    const f1 = primera.fechaInicio ? formatFechaCorta(primera.fechaInicio) : primera.id;
-    const f2 = ultima.fechaInicio ? formatFechaCorta(ultima.fechaInicio) : ultima.id;
-    const rango = pendientes.length === 1 ? f1 : `${f1} al ${f2}`;
-    const totalRedondeado = calcularTotalMensual(suma);
-
-    const lineas = [
-      "Buenas, paso el detalle de pago:",
-      `Periodo: (${rango})`,
-      ...detalle,
-      ...bonosDetalle,
-      "",
-      `*Total a pagar : ${formatARS(totalRedondeado)}*`
-    ];
-    $("wa-preview").textContent = lineas.join("\n");
-    currentWaReceiptData = buildReceiptData(
-      appState.config.etiqueta || "Pagos semanales",
-      `Detalle de pagos (${rango})`,
-      pendientes
-    );
-    updateWaImagePreview();
     return;
   }
 
@@ -925,65 +1215,39 @@ function renderWhatsApp() {
     );
     updateWaImagePreview();
   } else {
-    const mesesSet = new Map();
-    for (const s of appState.semanas) {
-      const key = `${s.anio}-${String(s.mes).padStart(2, "0")}`;
-      if (!mesesSet.has(key)) mesesSet.set(key, { anio: s.anio, mes: s.mes });
-    }
-    const mesesArr = [...mesesSet.entries()].reverse();
-    if (mesesArr.length === 0) {
+    const pagos = agruparPagosCerrados(appState.semanas);
+    if (pagos.length === 0) {
       const opt = document.createElement("option");
       opt.value = "";
-      opt.textContent = "Sin meses cargados";
+      opt.textContent = "Sin cierres realizados";
       periodoSelect.appendChild(opt);
-      $("wa-preview").textContent = "Todavía no hay semanas guardadas para generar un resumen mensual.";
+      $("wa-preview").textContent = "Todavía no hay cierres de pago registrados.";
       currentWaReceiptData = null;
       updateWaImagePreview();
       return;
     }
-    for (const [key, info] of mesesArr) {
+    for (const p of pagos) {
+      const totalPago = calcularTotalGrupoSemanas(p.semanas);
+      const fechaTxt = p.fechaPago ? formatFechaCorta(p.fechaPago) : "Sin fecha";
       const opt = document.createElement("option");
-      opt.value = key;
-      opt.textContent = `${MESES[info.mes - 1]} ${info.anio}`;
+      opt.value = p.key;
+      opt.textContent = `${fechaTxt} · ${p.semanas.length} sem. · ${formatARS(totalPago)}`;
       periodoSelect.appendChild(opt);
     }
-    if (prevVal && mesesSet.has(prevVal)) {
+    if (pendingWaPeriodoSelect && pagos.some((p) => p.key === pendingWaPeriodoSelect)) {
+      periodoSelect.value = pendingWaPeriodoSelect;
+      pendingWaPeriodoSelect = "";
+    } else if (prevVal && pagos.some((p) => p.key === prevVal)) {
       periodoSelect.value = prevVal;
     }
-    const chosenKey = periodoSelect.value || mesesArr[0][0];
-    const chosen = mesesSet.get(chosenKey);
-    const semanasMes = appState.semanas.filter(
-      (s) => s.anio === chosen.anio && s.mes === chosen.mes
-    );
-    let suma = 0;
-    let sumaBonos = 0;
-    const detalle = semanasMes.map((s) => {
-      const calc = liquidarSemana(s, appState.config, appState.escalas);
-      suma += calc.totalSemana;
-      sumaBonos += calc.bono;
-      const bonoStr = calc.bono > 0
-        ? ` + bono ${formatARS(calc.bono)}${calc.bonoNota ? ` (${calc.bonoNota})` : ""}`
-        : "";
-      return `- Sem ${s.semanaNro}: ${calc.horas} hs + ${calc.diasColectivo} col.${bonoStr} = ${formatARS(calc.totalSemana)}`;
+    const chosenKey = periodoSelect.value || pagos[0].key;
+    const pagoSel = pagos.find((p) => p.key === chosenKey) || pagos[0];
+    renderComprobanteSemanas(pagoSel.semanas, {
+      saludo: "Buenas, paso el detalle de pago:",
+      fechaPago: pagoSel.fechaPago,
+      totalLabel: "Total pagado",
+      subtituloPrefijo: "Comprobante de pago"
     });
-    const totalMensual = calcularTotalMensual(suma);
-    const mesPagado = semanasMes.length > 0 && semanasMes.every((s) => Boolean(s.pagada));
-    const lineas = [
-      `*${appState.config.etiqueta}*`,
-      `Resumen Mensual - ${MESES[chosen.mes - 1]} ${chosen.anio}`,
-      ...detalle,
-      sumaBonos > 0 ? `Bonos incluidos en el mes: ${formatARS(sumaBonos)}` : null,
-      `Suma semanal: ${formatARS(suma)}`,
-      `*Total Mensual (redondeo a 100): ${formatARS(totalMensual)}*`,
-      `Estado: ${mesPagado ? "Pagado" : "Pendiente de pago"}`
-    ].filter(Boolean);
-    $("wa-preview").textContent = lineas.join("\n");
-    currentWaReceiptData = buildReceiptData(
-      appState.config.etiqueta || "Pagos semanales",
-      `Resumen Mensual · ${MESES[chosen.mes - 1]} ${chosen.anio}`,
-      semanasMes
-    );
-    updateWaImagePreview();
   }
 }
 
@@ -1115,6 +1379,130 @@ function renderAguinaldoSAC() {
   $("sac-aguinaldo-redondeado").textContent = formatARS(sac.aguinaldoRedondeado);
 }
 
+function createHistWeekRow(sem) {
+  const calc = liquidarSemana(sem, appState.config, appState.escalas);
+  const row = document.createElement("div");
+  row.className = "hist-week-row";
+
+  const info = document.createElement("div");
+  info.className = "hist-week-info";
+
+  const wTitle = document.createElement("div");
+  wTitle.className = "hist-week-title";
+  const fechaTxt = sem.fechaInicio ? formatFechaCorta(sem.fechaInicio) : `Sem ${sem.semanaNro}`;
+  const pagoTxt = sem.pagada
+    ? (sem.fechaPago ? `Pagada ${formatFechaCorta(sem.fechaPago)}` : "Pagada")
+    : "Pendiente";
+  wTitle.textContent = `${fechaTxt} (S${sem.semanaNro}) \u00B7 ${formatARS(calc.totalSemana)} \u00B7 ${pagoTxt}`;
+
+  const wMeta = document.createElement("div");
+  wMeta.className = "hist-week-meta";
+  const bonoTxt = calc.bono > 0
+    ? ` \u00B7 Bono ${formatARS(calc.bono)}${calc.bonoNota ? ` (${calc.bonoNota})` : ""}`
+    : "";
+  wMeta.textContent = `${sem.horas} hs \u00B7 ${sem.diasColectivo} col.${bonoTxt}${sem.nota ? " \u00B7 " + sem.nota : ""}`;
+
+  info.appendChild(wTitle);
+  info.appendChild(wMeta);
+
+  const actions = document.createElement("div");
+  actions.className = "hist-week-actions";
+
+  const btnEdit = document.createElement("button");
+  btnEdit.type = "button";
+  btnEdit.className = "btn btn-secondary btn-sm";
+  btnEdit.textContent = "Editar";
+  btnEdit.addEventListener("click", () => {
+    enterEditMode(sem);
+    switchTab("liquidar");
+    $("liq-horas").focus();
+  });
+
+  const btnDel = document.createElement("button");
+  btnDel.type = "button";
+  btnDel.className = "btn btn-danger btn-sm";
+  btnDel.textContent = "Eliminar";
+  btnDel.addEventListener("click", () => {
+    if (!window.confirm(`¿Eliminar ${sem.id}?`)) return;
+    if (editingWeekId === sem.id) {
+      editingWeekId = null;
+    }
+    appState.semanas = recalcularNumeracionSemanas(
+      appState.semanas.filter((item) => item.id !== sem.id)
+    );
+    saveState(appState);
+    prepararProximaSemana();
+    renderHistorial();
+    scheduleAutoGitHubSync();
+    showToast("Semana eliminada");
+  });
+
+  actions.appendChild(btnEdit);
+  actions.appendChild(btnDel);
+
+  row.appendChild(info);
+  row.appendChild(actions);
+  return row;
+}
+
+function createHistGroupDetails({ titulo, count, badgeText, badgeClass, total, isOpen = false, actionsNode = null, semanasList }) {
+  const detailsEl = document.createElement("details");
+  detailsEl.className = "hist-month-group";
+  if (isOpen) detailsEl.open = true;
+
+  const summary = document.createElement("summary");
+  summary.className = "hist-month-summary";
+
+  const left = document.createElement("div");
+  left.className = "hist-month-left";
+
+  const chevron = document.createElement("span");
+  chevron.className = "hist-month-chevron";
+  chevron.textContent = "\u25B6";
+
+  const titleEl = document.createElement("span");
+  titleEl.textContent = titulo;
+
+  const countSpan = document.createElement("span");
+  countSpan.className = "muted";
+  countSpan.textContent = `(${count} sem.)`;
+
+  const badge = document.createElement("span");
+  badge.className = `badge ${badgeClass}`;
+  badge.textContent = badgeText;
+
+  left.appendChild(chevron);
+  left.appendChild(titleEl);
+  left.appendChild(countSpan);
+  left.appendChild(badge);
+
+  const right = document.createElement("div");
+  right.className = "hist-month-right";
+
+  const totalEl = document.createElement("span");
+  totalEl.className = "hist-month-total";
+  totalEl.textContent = formatARS(total);
+  right.appendChild(totalEl);
+
+  summary.appendChild(left);
+  summary.appendChild(right);
+  detailsEl.appendChild(summary);
+
+  const body = document.createElement("div");
+  body.className = "hist-month-body";
+
+  if (actionsNode) {
+    body.appendChild(actionsNode);
+  }
+
+  for (const sem of semanasList) {
+    body.appendChild(createHistWeekRow(sem));
+  }
+
+  detailsEl.appendChild(body);
+  return detailsEl;
+}
+
 function renderHistorial() {
   if (!appState) return;
   renderAguinaldoSAC();
@@ -1143,15 +1531,14 @@ function renderHistorial() {
   const filterAnio = anioSelect.value;
   const filterMes = mesSelect.value;
   const filterEstado = estadoSelect.value;
-  const filtradas = [...appState.semanas]
+  const filtradas = appState.semanas
     .filter((s) => (filterAnio === "all" || s.anio === Number(filterAnio)))
     .filter((s) => (filterMes === "all" || s.mes === Number(filterMes)))
     .filter((s) => {
       if (filterEstado === "pending") return !s.pagada;
       if (filterEstado === "paid") return Boolean(s.pagada);
       return true;
-    })
-    .reverse();
+    });
 
   const container = $("hist-semanas-list");
   container.textContent = "";
@@ -1162,149 +1549,84 @@ function renderHistorial() {
     p.textContent = "No hay semanas registradas para el filtro seleccionado.";
     container.appendChild(p);
   } else {
-    // Agrupar por Mes y Año (ya vienen ordenadas del más reciente al más antiguo)
-    const grupos = new Map();
-    for (const sem of filtradas) {
-      const key = `${sem.anio}-${String(sem.mes).padStart(2, "0")}`;
-      if (!grupos.has(key)) {
-        grupos.set(key, { anio: sem.anio, mes: sem.mes, semanas: [] });
-      }
-      grupos.get(key).semanas.push(sem);
+    const pendientesFiltradas = filtradas.filter((s) => !s.pagada);
+    const pagadasFiltradas = filtradas.filter((s) => Boolean(s.pagada));
+    let openedFirst = false;
+
+    if (pendientesFiltradas.length > 0) {
+      const totalPend = calcularTotalGrupoSemanas(pendientesFiltradas);
+      container.appendChild(
+        createHistGroupDetails({
+          titulo: "Pendientes de pago",
+          count: pendientesFiltradas.length,
+          badgeText: "Pendiente",
+          badgeClass: "badge-pending",
+          total: totalPend,
+          isOpen: true,
+          semanasList: pendientesFiltradas
+        })
+      );
+      openedFirst = true;
     }
 
-    let groupIdx = 0;
-    for (const grupo of grupos.values()) {
-      const detailsEl = document.createElement("details");
-      detailsEl.className = "hist-month-group";
-      if (groupIdx === 0) detailsEl.open = true;
-      groupIdx += 1;
+    const pagosCerrados = agruparPagosCerrados(pagadasFiltradas);
+    for (const pago of pagosCerrados) {
+      const totalPago = calcularTotalGrupoSemanas(pago.semanas);
+      const actionsBar = document.createElement("div");
+      actionsBar.className = "hist-pago-actions";
 
-      // Ordenar semanas dentro del mes cronológicamente (S1..S6)
-      const semanasMes = [...grupo.semanas].sort((a, b) => a.semanaNro - b.semanaNro);
-      let sumaMes = 0;
-      let pagadasCount = 0;
-      const calcs = semanasMes.map((sem) => {
-        const calc = liquidarSemana(sem, appState.config, appState.escalas);
-        sumaMes += calc.totalSemana;
-        if (sem.pagada) pagadasCount += 1;
-        return { sem, calc };
+      const btnVer = document.createElement("button");
+      btnVer.type = "button";
+      btnVer.className = "btn btn-secondary btn-sm";
+      btnVer.textContent = "Ver comprobante";
+      btnVer.addEventListener("click", () => {
+        $("wa-modo").value = "pago";
+        pendingWaPeriodoSelect = pago.key;
+        switchTab("whatsapp");
       });
-      const totalMesRedondeado = calcularTotalMensual(sumaMes);
 
-      let estadoLabel = "Pendiente";
-      let estadoClass = "badge-pending";
-      if (pagadasCount === semanasMes.length) {
-        estadoLabel = "Pagada";
-        estadoClass = "badge-paid";
-      } else if (pagadasCount > 0) {
-        estadoLabel = "Parcial";
-        estadoClass = "badge-pending";
-      }
+      const btnUndo = document.createElement("button");
+      btnUndo.type = "button";
+      btnUndo.className = "btn btn-danger btn-sm";
+      btnUndo.textContent = "Deshacer pago";
+      btnUndo.addEventListener("click", () => {
+        if (!window.confirm(`¿Deshacer el pago de ${pago.semanas.length} semana(s) por ${formatARS(totalPago)}? Volverán a quedar como pendientes.`)) {
+          return;
+        }
+        const idsSet = new Set(pago.semanas.map((s) => s.id));
+        const now = new Date().toISOString();
+        appState.semanas = appState.semanas.map((s) =>
+          idsSet.has(s.id)
+            ? { ...s, pagada: false, fechaPago: "", pagoId: "", updatedAt: now }
+            : s
+        );
+        saveState(appState);
+        prepararProximaSemana();
+        renderHistorial();
+        scheduleAutoGitHubSync();
+        showToast("Pago deshecho: las semanas volvieron a pendientes");
+      });
 
-      const summary = document.createElement("summary");
-      summary.className = "hist-month-summary";
+      actionsBar.appendChild(btnVer);
+      actionsBar.appendChild(btnUndo);
 
-      const left = document.createElement("div");
-      left.className = "hist-month-left";
+      const tituloPago = pago.fechaPago
+        ? `Pago ${formatFechaCorta(pago.fechaPago)}`
+        : "Pago sin fecha";
 
-      const chevron = document.createElement("span");
-      chevron.className = "hist-month-chevron";
-      chevron.textContent = "\u25B6";
-
-      const title = document.createElement("span");
-      title.textContent = `${MESES[grupo.mes - 1]} ${grupo.anio}`;
-
-      const countSpan = document.createElement("span");
-      countSpan.className = "muted";
-      countSpan.textContent = `(${semanasMes.length} sem.)`;
-
-      const badge = document.createElement("span");
-      badge.className = `badge ${estadoClass}`;
-      badge.textContent = estadoLabel;
-
-      left.appendChild(chevron);
-      left.appendChild(title);
-      left.appendChild(countSpan);
-      left.appendChild(badge);
-
-      const right = document.createElement("div");
-      right.className = "hist-month-right";
-
-      const totalEl = document.createElement("span");
-      totalEl.className = "hist-month-total";
-      totalEl.textContent = formatARS(totalMesRedondeado);
-      right.appendChild(totalEl);
-
-      summary.appendChild(left);
-      summary.appendChild(right);
-      detailsEl.appendChild(summary);
-
-      const body = document.createElement("div");
-      body.className = "hist-month-body";
-
-      for (const { sem, calc } of calcs) {
-        const row = document.createElement("div");
-        row.className = "hist-week-row";
-
-        const info = document.createElement("div");
-        info.className = "hist-week-info";
-
-        const wTitle = document.createElement("div");
-        wTitle.className = "hist-week-title";
-        const fechaTxt = sem.fechaInicio ? formatFechaCorta(sem.fechaInicio) : `Sem ${sem.semanaNro}`;
-        const pagoTxt = sem.pagada
-          ? (sem.fechaPago ? `Pagada ${formatFechaCorta(sem.fechaPago)}` : "Pagada")
-          : "Pendiente";
-        wTitle.textContent = `${fechaTxt} (S${sem.semanaNro}) \u00B7 ${formatARS(calc.totalSemana)} \u00B7 ${pagoTxt}`;
-
-        const wMeta = document.createElement("div");
-        wMeta.className = "hist-week-meta";
-        const bonoTxt = calc.bono > 0
-          ? ` \u00B7 Bono ${formatARS(calc.bono)}${calc.bonoNota ? ` (${calc.bonoNota})` : ""}`
-          : "";
-        wMeta.textContent = `${sem.horas} hs \u00B7 ${sem.diasColectivo} col.${bonoTxt}${sem.nota ? " \u00B7 " + sem.nota : ""}`;
-
-        info.appendChild(wTitle);
-        info.appendChild(wMeta);
-
-        const actions = document.createElement("div");
-        actions.className = "hist-week-actions";
-
-        const btnEdit = document.createElement("button");
-        btnEdit.type = "button";
-        btnEdit.className = "btn btn-secondary btn-sm";
-        btnEdit.textContent = "Editar";
-        btnEdit.addEventListener("click", () => {
-          $("liq-anio").value = String(sem.anio);
-          $("liq-mes").value = String(sem.mes);
-          ensureSemanaOption(sem.semanaNro);
-          loadSelectedWeekIntoForm();
-          switchTab("liquidar");
-        });
-
-        const btnDel = document.createElement("button");
-        btnDel.type = "button";
-        btnDel.className = "btn btn-danger btn-sm";
-        btnDel.textContent = "Eliminar";
-        btnDel.addEventListener("click", () => {
-          if (!window.confirm(`¿Eliminar ${sem.id}?`)) return;
-          appState.semanas = appState.semanas.filter((item) => item.id !== sem.id);
-          saveState(appState);
-          renderHistorial();
-          scheduleAutoGitHubSync();
-          showToast("Semana eliminada");
-        });
-
-        actions.appendChild(btnEdit);
-        actions.appendChild(btnDel);
-
-        row.appendChild(info);
-        row.appendChild(actions);
-        body.appendChild(row);
-      }
-
-      detailsEl.appendChild(body);
-      container.appendChild(detailsEl);
+      container.appendChild(
+        createHistGroupDetails({
+          titulo: tituloPago,
+          count: pago.semanas.length,
+          badgeText: "Pagada",
+          badgeClass: "badge-paid",
+          total: totalPago,
+          isOpen: !openedFirst,
+          actionsNode: actionsBar,
+          semanasList: pago.semanas
+        })
+      );
+      openedFirst = true;
     }
   }
 
@@ -1657,19 +1979,35 @@ function initEvents() {
   // Inputs monetarios con formato es-AR
   bindCurrencyInput($("setup-basico"));
   bindCurrencyInput($("setup-colectivo"));
-  bindCurrencyInput($("liq-bono"), { allowEmptyZero: true, onInput: updateLiveBreakdownAndHero });
   bindCurrencyInput($("esc-basico"));
   bindCurrencyInput($("esc-colectivo"));
 
   // Pestaña Liquidar
-  ["liq-mes", "liq-anio", "liq-semana"].forEach((id) => {
-    $(id).addEventListener("change", loadSelectedWeekIntoForm);
-  });
-  ["liq-fecha-inicio", "liq-horas", "liq-colectivos", "liq-bono-nota", "liq-nota"].forEach((id) => {
+  $("liq-fecha-cierre").addEventListener("change", onFechaCierreChange);
+  ["liq-fecha-cierre", "liq-horas", "liq-colectivos"].forEach((id) => {
     $(id).addEventListener("input", updateLiveBreakdownAndHero);
   });
+  $("btn-agregar-adicional").addEventListener("click", () => {
+    const list = $("liq-adicionales-list");
+    const row = createAdicionalRow();
+    list.appendChild(row);
+    row.querySelector(".adicional-concepto")?.focus();
+  });
+  $("btn-cancelar-edicion").addEventListener("click", cancelEditMode);
   $("btn-apply-upacp-banner").addEventListener("click", aplicarEscalaOficial);
-  $("btn-cerrar-pago").addEventListener("click", cerrarPagoPendiente);
+  $("btn-cerrar-pago").addEventListener("click", abrirModalCerrarPago);
+  $("cerrar-hasta-semana").addEventListener("change", actualizarResumenModalCerrar);
+  $("btn-modal-cerrar-confirm").addEventListener("click", confirmarCerrarPago);
+  $("btn-modal-cerrar-cancel").addEventListener("click", cerrarModalCerrarPago);
+  $("btn-modal-cerrar-x").addEventListener("click", cerrarModalCerrarPago);
+  $("modal-cerrar-pago").addEventListener("click", (e) => {
+    if (e.target === $("modal-cerrar-pago")) cerrarModalCerrarPago();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("modal-cerrar-pago").classList.contains("hidden")) {
+      cerrarModalCerrarPago();
+    }
+  });
 
   $("form-semana").addEventListener("submit", (e) => {
     e.preventDefault();
@@ -1800,12 +2138,7 @@ function initEvents() {
 
 function bootstrap() {
   applyTheme(loadThemePreference());
-  populateMesSelect($("liq-mes"), false);
   populateMesSelect($("hist-mes"), true);
-
-  const hoy = new Date();
-  $("liq-mes").value = String(hoy.getMonth() + 1);
-  $("liq-anio").value = String(hoy.getFullYear());
 
   appState = loadState();
   initEvents();

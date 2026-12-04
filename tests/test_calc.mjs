@@ -9,9 +9,14 @@ import {
   generarIdSemana,
   liquidarSemana,
   obtenerEscalaVigente,
-  redondearMultiplo100
+  recalcularNumeracionSemanas,
+  redondearMultiplo100,
+  resumirAdicionales
 } from "../js/calc.js";
-import { validateAndNormalizePayload } from "../js/storage.js";
+import {
+  agruparPagosCerrados,
+  validateAndNormalizePayload
+} from "../js/storage.js";
 import {
   formatEditableNumber,
   formatInputCurrency,
@@ -287,4 +292,115 @@ test("syncWithGitHub maneja 404 inicial, merge remoto+local, 409 conflict con re
   assert.equal(res409.synced, true);
   assert.equal(res409.pushed, true);
   assert.equal(res409.state.semanas.length, 2);
+});
+
+test("recalcularNumeracionSemanas ordena cronologicamente, asigna S1..SN por mes y renumera al insertar fecha anterior", () => {
+  const iniciales = [
+    { id: "2026-12-S1", anio: 2026, mes: 12, semanaNro: 1, fechaInicio: "2026-12-13", horas: 9, diasColectivo: 2 },
+    { id: "2026-11-S1", anio: 2026, mes: 11, semanaNro: 1, fechaInicio: "2026-11-29", horas: 8, diasColectivo: 2 }
+  ];
+  // Insertamos una fecha anterior dentro de diciembre (2026-12-06) y una con anio/mes desactualizado
+  const conInsercion = [
+    ...iniciales,
+    { id: "2026-11-S9", anio: 2026, mes: 11, semanaNro: 9, fechaInicio: "2026-12-06", horas: 6, diasColectivo: 1 }
+  ];
+
+  const recalc = recalcularNumeracionSemanas(conInsercion);
+  assert.equal(recalc.length, 3);
+  assert.equal(recalc[0].id, "2026-11-S1");
+  assert.equal(recalc[0].fechaInicio, "2026-11-29");
+  assert.equal(recalc[1].id, "2026-12-S1");
+  assert.equal(recalc[1].anio, 2026);
+  assert.equal(recalc[1].mes, 12);
+  assert.equal(recalc[1].semanaNro, 1);
+  assert.equal(recalc[1].fechaInicio, "2026-12-06");
+  assert.equal(recalc[2].id, "2026-12-S2");
+  assert.equal(recalc[2].semanaNro, 2);
+  assert.equal(recalc[2].fechaInicio, "2026-12-13");
+});
+
+test("liquidarSemana y resumirAdicionales soportan adicionales[] multiples y fallback legado", () => {
+  const config = { fechaIngreso: "2022-03-15", antiguedadAnualPct: 1 };
+  const escalas = [{ fechaVigencia: "2026-01-01", basicoHora: 4500, colectivoUnitario: 1200 }];
+
+  // Múltiples adicionales
+  const liqMulti = liquidarSemana(
+    {
+      anio: 2026,
+      mes: 12,
+      semanaNro: 1,
+      fechaInicio: "2026-12-06",
+      horas: 10,
+      diasColectivo: 2,
+      adicionales: [
+        { concepto: "Premio", monto: 5000 },
+        { concepto: "Viático", monto: 2000 }
+      ]
+    },
+    config,
+    escalas
+  );
+  assert.equal(liqMulti.bono, 7000);
+  assert.equal(liqMulti.bonoNota, "Premio ($ 5.000) + Viático ($ 2.000)");
+  assert.equal(liqMulti.adicionales.length, 2);
+  // 4680 * 10 + 1200 * 2 + 7000 = 56200
+  assert.equal(liqMulti.totalSemana, 56200);
+
+  // Fallback legado sin adicionales
+  const liqLegacy = liquidarSemana(
+    {
+      anio: 2026,
+      mes: 12,
+      semanaNro: 2,
+      fechaInicio: "2026-12-13",
+      horas: 10,
+      diasColectivo: 2,
+      bono: 3000,
+      bonoNota: "Bono legado"
+    },
+    config,
+    escalas
+  );
+  assert.equal(liqLegacy.bono, 3000);
+  assert.equal(liqLegacy.bonoNota, "Bono legado");
+  assert.equal(liqLegacy.totalSemana, 52200);
+
+  // resumirAdicionales directo con array vacío usa fallback
+  const resumenEmpty = resumirAdicionales([], 1500, "Extra");
+  assert.equal(resumenEmpty.bono, 1500);
+  assert.equal(resumenEmpty.bonoNota, "Extra");
+});
+
+test("validateAndNormalizePayload soporta pagoId opcional y mantiene compatibilidad hacia atras", () => {
+  const payload = {
+    schemaVersion: 1,
+    config: { etiqueta: "Test", fechaIngreso: "2022-03-15", antiguedadAnualPct: 1, diasColectivoDefault: 2 },
+    escalas: [{ fechaVigencia: "2026-01-01", basicoHora: 4500, colectivoUnitario: 1200 }],
+    semanas: [
+      { id: "2026-11-S1", anio: 2026, mes: 11, semanaNro: 1, fechaInicio: "2026-11-01", horas: 10, diasColectivo: 2, pagada: true, fechaPago: "2026-11-10", pagoId: "pago-20261110-120000" },
+      { id: "2026-11-S2", anio: 2026, mes: 11, semanaNro: 2, fechaInicio: "2026-11-08", horas: 10, diasColectivo: 2, pagada: true, fechaPago: "2026-11-10" }
+    ]
+  };
+  const norm = validateAndNormalizePayload(payload);
+  assert.equal(norm.semanas[0].pagoId, "pago-20261110-120000");
+  assert.equal(norm.semanas[1].pagoId, "");
+});
+
+test("agruparPagosCerrados agrupa por pagoId, fallback a fechaPago y sin-fecha, ordenado reciente primero", () => {
+  const semanas = [
+    { id: "2026-09-S1", anio: 2026, mes: 9, semanaNro: 1, fechaInicio: "2026-09-06", pagada: true, fechaPago: "", pagoId: "" },
+    { id: "2026-10-S1", anio: 2026, mes: 10, semanaNro: 1, fechaInicio: "2026-10-04", pagada: true, fechaPago: "2026-10-31", pagoId: "" },
+    { id: "2026-10-S2", anio: 2026, mes: 10, semanaNro: 2, fechaInicio: "2026-10-11", pagada: true, fechaPago: "2026-10-31", pagoId: "" },
+    { id: "2026-11-S1", anio: 2026, mes: 11, semanaNro: 1, fechaInicio: "2026-11-01", pagada: true, fechaPago: "2026-12-04", pagoId: "pago-20261204-090000" },
+    { id: "2026-11-S2", anio: 2026, mes: 11, semanaNro: 2, fechaInicio: "2026-11-08", pagada: true, fechaPago: "2026-12-04", pagoId: "pago-20261204-150000" },
+    { id: "2026-11-S3", anio: 2026, mes: 11, semanaNro: 3, fechaInicio: "2026-11-15", pagada: false, fechaPago: "", pagoId: "" }
+  ];
+
+  const grupos = agruparPagosCerrados(semanas);
+  assert.equal(grupos.length, 4);
+  assert.equal(grupos[0].key, "pago-20261204-150000");
+  assert.equal(grupos[1].key, "pago-20261204-090000");
+  assert.equal(grupos[2].key, "fecha:2026-10-31");
+  assert.equal(grupos[2].semanas.length, 2);
+  assert.equal(grupos[3].key, "sin-fecha");
 });

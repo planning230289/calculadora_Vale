@@ -4,7 +4,12 @@
  * con merge idempotente por fechaVigencia (escalas) e id (semanas) usando updatedAt.
  */
 
-import { generarIdSemana, parsearFechaISO } from "./calc.js";
+import {
+  generarIdSemana,
+  parsearFechaISO,
+  resolverFechaReferencia,
+  resumirAdicionales
+} from "./calc.js";
 
 export const STORAGE_KEY = "sueldo_vale_pwa_v1";
 export const THEME_KEY = "sueldo_vale_theme";
@@ -115,12 +120,16 @@ export function ordenarEscalas(escalas) {
 }
 
 /**
- * Ordena semanas cronológicamente por año, mes y número de semana.
+ * Ordena semanas cronológicamente por fechaInicio (y fallback anio, mes, semanaNro).
  * @param {Array} semanas
  * @returns {Array}
  */
 export function ordenarSemanas(semanas) {
   return [...semanas].sort((a, b) => {
+    const fa = resolverFechaReferencia(a.anio, a.mes, a.fechaInicio || "");
+    const fb = resolverFechaReferencia(b.anio, b.mes, b.fechaInicio || "");
+    const cmpFecha = fa.localeCompare(fb);
+    if (cmpFecha !== 0) return cmpFecha;
     if (a.anio !== b.anio) return a.anio - b.anio;
     if (a.mes !== b.mes) return a.mes - b.mes;
     return a.semanaNro - b.semanaNro;
@@ -239,10 +248,29 @@ export function validateAndNormalizePayload(raw) {
         ? item.fechaPago.trim()
         : "";
 
+    const pagoId =
+      typeof item.pagoId === "string" ? item.pagoId.trim().slice(0, 64) : "";
+
     const updatedAt =
       typeof item.updatedAt === "string" && parseTimestamp(item.updatedAt) > 0
         ? item.updatedAt
         : new Date().toISOString();
+
+    const rawAdicionales = Array.isArray(item.adicionales)
+      ? item.adicionales
+          .filter((ad) => ad && typeof ad === "object")
+          .map((ad) => ({
+            concepto: typeof ad.concepto === "string" ? ad.concepto.trim().slice(0, 80) : "",
+            monto: safeNonNegativeNumber(ad.monto, 0)
+          }))
+          .filter((ad) => ad.monto > 0)
+      : [];
+
+    const resumenAdic = resumirAdicionales(
+      rawAdicionales,
+      safeNonNegativeNumber(item.bono, 0),
+      typeof item.bonoNota === "string" ? item.bonoNota.trim().slice(0, 120) : ""
+    );
 
     const normalizedWeek = {
       id,
@@ -252,11 +280,13 @@ export function validateAndNormalizePayload(raw) {
       fechaInicio,
       horas: safeNonNegativeNumber(item.horas, 0),
       diasColectivo: safeNonNegativeNumber(item.diasColectivo, 0),
-      bono: safeNonNegativeNumber(item.bono, 0),
-      bonoNota: typeof item.bonoNota === "string" ? item.bonoNota.trim().slice(0, 120) : "",
+      adicionales: resumenAdic.adicionales,
+      bono: resumenAdic.bono,
+      bonoNota: resumenAdic.bonoNota,
       nota: typeof item.nota === "string" ? item.nota.trim().slice(0, 200) : "",
       pagada: Boolean(item.pagada ?? item.pagado),
       fechaPago,
+      pagoId,
       updatedAt
     };
 
@@ -372,6 +402,72 @@ export function exportToJson(state) {
     semanas: ordenarSemanas(state.semanas || [])
   };
   return JSON.stringify(payload, null, 2);
+}
+
+/**
+ * Agrupa semanas pagadas por cierre/pago (pagoId, o fechaPago si pagoId está vacío, o "sin-fecha").
+ * Ordena los cierres del más reciente al más antiguo y sus semanas cronológicamente.
+ * @param {Array} semanas
+ * @returns {Array<{ key: string, pagoId: string, fechaPago: string, semanas: Array, sortFecha: string, sortId: string }>}
+ */
+export function agruparPagosCerrados(semanas) {
+  if (!Array.isArray(semanas) || semanas.length === 0) return [];
+
+  const grupos = new Map();
+  for (const sem of semanas) {
+    if (!sem || !sem.pagada) continue;
+    const pagoId = typeof sem.pagoId === "string" ? sem.pagoId.trim() : "";
+    const fechaPago = typeof sem.fechaPago === "string" ? sem.fechaPago.trim() : "";
+
+    let key = "sin-fecha";
+    if (pagoId) {
+      key = pagoId;
+    } else if (fechaPago) {
+      key = `fecha:${fechaPago}`;
+    }
+
+    if (!grupos.has(key)) {
+      grupos.set(key, {
+        key,
+        pagoId,
+        fechaPago,
+        semanas: []
+      });
+    }
+    const grupo = grupos.get(key);
+    grupo.semanas.push(sem);
+    if (!grupo.fechaPago && fechaPago) {
+      grupo.fechaPago = fechaPago;
+    }
+  }
+
+  const resultado = [];
+  for (const grupo of grupos.values()) {
+    const semanasOrdenadas = ordenarSemanas(grupo.semanas);
+    const ultimaSemana = semanasOrdenadas[semanasOrdenadas.length - 1];
+    const sortFecha =
+      grupo.fechaPago ||
+      (ultimaSemana
+        ? resolverFechaReferencia(ultimaSemana.anio, ultimaSemana.mes, ultimaSemana.fechaInicio || "")
+        : "");
+    const sortId = grupo.pagoId || (ultimaSemana ? String(ultimaSemana.id || "") : "");
+    resultado.push({
+      ...grupo,
+      semanas: semanasOrdenadas,
+      sortFecha,
+      sortId
+    });
+  }
+
+  resultado.sort((a, b) => {
+    const cmpFecha = b.sortFecha.localeCompare(a.sortFecha);
+    if (cmpFecha !== 0) return cmpFecha;
+    const cmpId = b.sortId.localeCompare(a.sortId);
+    if (cmpId !== 0) return cmpId;
+    return b.key.localeCompare(a.key);
+  });
+
+  return resultado;
 }
 
 /**

@@ -165,6 +165,70 @@ export function calcularTotalMensual(sumaSemanas) {
 }
 
 /**
+ * Formatea un monto de forma limpia para resúmenes de adicionales (es-AR).
+ * @param {number} monto
+ * @returns {string}
+ */
+function formatearMontoAdicional(monto) {
+  const num = Number(monto) || 0;
+  const esEntero = Math.abs(num - Math.round(num)) < 1e-6;
+  return "$ " + num.toLocaleString("es-AR", {
+    minimumFractionDigits: esEntero ? 0 : 2,
+    maximumFractionDigits: 2
+  });
+}
+
+/**
+ * Normaliza un array de adicionales [{ concepto, monto }] y calcula bono + bonoNota resumido.
+ * Si adicionales está vacío o no existe, mantiene el fallback legado (bono, bonoNota).
+ * @param {Array<{ concepto?: string, monto?: number }> | undefined} adicionales
+ * @param {number} [bonoFallback=0]
+ * @param {string} [bonoNotaFallback=""]
+ * @returns {{ adicionales: Array<{ concepto: string, monto: number }>, bono: number, bonoNota: string }}
+ */
+export function resumirAdicionales(adicionales, bonoFallback = 0, bonoNotaFallback = "") {
+  if (Array.isArray(adicionales)) {
+    const limpios = [];
+    for (const item of adicionales) {
+      if (!item || typeof item !== "object") continue;
+      const monto = Number(item.monto);
+      if (!Number.isFinite(monto) || monto <= 0) continue;
+      const concepto = typeof item.concepto === "string" ? item.concepto.trim().slice(0, 80) : "";
+      limpios.push({
+        concepto,
+        monto: Number(monto.toFixed(6))
+      });
+    }
+
+    if (limpios.length > 0) {
+      const totalBono = Number(limpios.reduce((acc, it) => acc + it.monto, 0).toFixed(6));
+      const bonoNota = limpios
+        .map((it) => {
+          const nombre = it.concepto || "Adicional";
+          return `${nombre} (${formatearMontoAdicional(it.monto)})`;
+        })
+        .join(" + ")
+        .slice(0, 120);
+
+      return {
+        adicionales: limpios,
+        bono: totalBono,
+        bonoNota
+      };
+    }
+  }
+
+  const bonoNum = Number(bonoFallback);
+  const bono = Number.isFinite(bonoNum) && bonoNum > 0 ? Number(bonoNum.toFixed(6)) : 0;
+  const bonoNota = typeof bonoNotaFallback === "string" ? bonoNotaFallback.trim().slice(0, 120) : "";
+  return {
+    adicionales: [],
+    bono,
+    bonoNota
+  };
+}
+
+/**
  * Liquida una semana completa integrando configuración, escala vigente y parámetros de la semana.
  * @param {object} semana
  * @param {object} config
@@ -188,14 +252,14 @@ export function liquidarSemana(semana, config, escalas) {
   const valorHoraTotal = calcularValorHoraTotal(basicoHora, porcentaje);
   const horas = Math.max(0, Number(semana.horas) || 0);
   const diasColectivo = Math.max(0, Number(semana.diasColectivo) || 0);
-  const bonoInput = Math.max(0, Number(semana.bono) || 0);
+  const resumenAdic = resumirAdicionales(semana.adicionales, semana.bono, semana.bonoNota);
 
   const { subtotalHoras, totalColectivos, bono, totalSemana } = calcularTotalSemana(
     valorHoraTotal,
     horas,
     colectivoUnitario,
     diasColectivo,
-    bonoInput
+    resumenAdic.bono
   );
 
   return {
@@ -211,7 +275,8 @@ export function liquidarSemana(semana, config, escalas) {
     subtotalHoras,
     totalColectivos,
     bono,
-    bonoNota: typeof semana.bonoNota === "string" ? semana.bonoNota.trim() : "",
+    bonoNota: resumenAdic.bonoNota,
+    adicionales: resumenAdic.adicionales,
     totalSemana
   };
 }
@@ -278,4 +343,64 @@ export function calcularAguinaldoSAC(semanas, config, escalas, anio, semestre) {
 export function generarIdSemana(anio, mes, semanaNro) {
   const mm = String(Number(mes)).padStart(2, "0");
   return `${Number(anio)}-${mm}-S${Number(semanaNro)}`;
+}
+
+/**
+ * Recalcula cronológicamente anio, mes, semanaNro e id para todas las semanas.
+ * - Si una semana tiene fechaInicio válida, deriva anio y mes desde esa fecha.
+ * - Si por legado no tiene fechaInicio, mantiene sus anio y mes existentes.
+ * - Ordena cronológicamente por fechaInicio (o fallback anio-mes-semanaNro).
+ * - Asigna semanaNro secuencial dentro de cada (anio, mes) (1, 2, 3...) y recalcula id.
+ * @param {Array} semanas
+ * @returns {Array}
+ */
+export function recalcularNumeracionSemanas(semanas) {
+  if (!Array.isArray(semanas)) return [];
+
+  const preparadas = semanas
+    .filter((s) => s && typeof s === "object")
+    .map((s) => {
+      const fechaTrim = typeof s.fechaInicio === "string" ? s.fechaInicio.trim() : "";
+      const parsed = parsearFechaISO(fechaTrim);
+      const anio = parsed ? parsed.anio : Math.trunc(Number(s.anio)) || 0;
+      const mes = parsed ? parsed.mes : Math.trunc(Number(s.mes)) || 0;
+      const semanaNroOrig = Math.trunc(Number(s.semanaNro ?? s.numeroSemana)) || 1;
+      return {
+        ...s,
+        anio,
+        mes,
+        fechaInicio: parsed ? fechaTrim : "",
+        _sortFecha: parsed ? fechaTrim : resolverFechaReferencia(anio, mes, ""),
+        _origSem: semanaNroOrig
+      };
+    });
+
+  preparadas.sort((a, b) => {
+    const cmpFecha = a._sortFecha.localeCompare(b._sortFecha);
+    if (cmpFecha !== 0) return cmpFecha;
+    if (a.anio !== b.anio) return a.anio - b.anio;
+    if (a.mes !== b.mes) return a.mes - b.mes;
+    if (a._origSem !== b._origSem) return a._origSem - b._origSem;
+    return String(a.id || "").localeCompare(String(b.id || ""));
+  });
+
+  const contadores = new Map();
+  return preparadas.map((item) => {
+    const key = `${item.anio}-${String(item.mes).padStart(2, "0")}`;
+    const nro = (contadores.get(key) || 0) + 1;
+    contadores.set(key, nro);
+
+    const { _sortFecha, _origSem, ...clean } = item;
+    const updated = {
+      ...clean,
+      anio: item.anio,
+      mes: item.mes,
+      semanaNro: nro,
+      id: generarIdSemana(item.anio, item.mes, nro)
+    };
+    if ("numeroSemana" in clean) {
+      updated.numeroSemana = nro;
+    }
+    return updated;
+  });
 }
