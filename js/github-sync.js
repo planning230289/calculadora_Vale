@@ -165,6 +165,16 @@ function buildGitHubHeaders(token) {
   };
 }
 
+function createGitHubAuthError(status) {
+  const message =
+    status === 401
+      ? "Token inválido, incompleto o vencido (401). Revisá que esté completo y no haya expirado."
+      : "El token no tiene permisos Contents (Read & write) en ese repositorio (403).";
+  const err = new Error(message);
+  err.status = status;
+  return err;
+}
+
 /**
  * Obtiene y valida el archivo JSON remoto desde GitHub Contents API.
  * @param {object} cfg
@@ -189,9 +199,7 @@ export async function fetchRemoteJson(cfg, fetchImpl = fetch) {
   }
 
   if (resp.status === 401 || resp.status === 403) {
-    const err = new Error("Token inválido o sin permisos Contents (Read & write) en ese repositorio");
-    err.status = resp.status;
-    throw err;
+    throw createGitHubAuthError(resp.status);
   }
 
   if (!resp.ok) {
@@ -260,9 +268,7 @@ export async function pushRemoteJson(cfg, state, sha, fetchImpl = fetch) {
   });
 
   if (resp.status === 401 || resp.status === 403) {
-    const err = new Error("Token inválido o sin permisos Contents (Read & write) en ese repositorio");
-    err.status = resp.status;
-    throw err;
+    throw createGitHubAuthError(resp.status);
   }
 
   if (resp.status === 409) {

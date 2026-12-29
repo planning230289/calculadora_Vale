@@ -106,7 +106,22 @@
               </div>
               <div class="form-group">
                 <label for="welcome-gh-token">Token GitHub (Fine-Grained)</label>
-                <input type="password" id="welcome-gh-token" placeholder="github_pat_..." autocomplete="off" required>
+                <div class="input-with-toggle">
+                  <input type="password" id="welcome-gh-token" placeholder="github_pat_..." autocomplete="new-password" data-lpignore="true" required>
+                  <button
+                    type="button"
+                    class="btn-toggle-visibility"
+                    data-toggle-password="welcome-gh-token"
+                    aria-label="Mostrar token"
+                    aria-pressed="false"
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/>
+                      <circle cx="12" cy="12" r="3"/>
+                    </svg>
+                    <span class="toggle-label">Ver</span>
+                  </button>
+                </div>
               </div>
               <button type="submit" id="btn-welcome-gh-connect" class="btn btn-primary">Conectar y traer datos</button>
             </form>
@@ -441,7 +456,22 @@
           </div>
           <div class="form-group">
             <label for="gh-token">Token GitHub (Fine-Grained)</label>
-            <input type="password" id="gh-token" placeholder="github_pat_..." autocomplete="off">
+            <div class="input-with-toggle">
+              <input type="password" id="gh-token" placeholder="github_pat_..." autocomplete="new-password" data-lpignore="true">
+              <button
+                type="button"
+                class="btn-toggle-visibility"
+                data-toggle-password="gh-token"
+                aria-label="Mostrar token"
+                aria-pressed="false"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/>
+                  <circle cx="12" cy="12" r="3"/>
+                </svg>
+                <span class="toggle-label">Ver</span>
+              </button>
+            </div>
           </div>
           <div id="gh-sync-status" class="sync-status-box muted" role="status" aria-live="polite">
             No conectado

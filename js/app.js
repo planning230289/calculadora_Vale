@@ -1925,6 +1925,22 @@ function initEvents() {
     showToast("Modo Demo activado con datos ficticios");
   });
 
+  document.querySelectorAll("[data-toggle-password]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const targetId = btn.getAttribute("data-toggle-password");
+      const input = targetId ? $(targetId) : null;
+      if (!input) return;
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      btn.setAttribute("aria-pressed", String(show));
+      btn.setAttribute("aria-label", show ? "Ocultar token" : "Mostrar token");
+      const label = btn.querySelector(".toggle-label");
+      if (label) {
+        label.textContent = show ? "Ocultar" : "Ver";
+      }
+    });
+  });
+
   $("form-welcome-gh").addEventListener("submit", async (e) => {
     e.preventDefault();
     const owner = $("welcome-gh-owner").value.trim();
@@ -1934,22 +1950,35 @@ function initEvents() {
       showToast("Completá usuario, repositorio y token");
       return;
     }
+    if (token.length < 20) {
+      showToast("El token parece incompleto (mínimo 20 caracteres). Revisá que lo hayas copiado entero.");
+      return;
+    }
     const prevCfg = loadGitHubSyncConfig();
-    saveGitHubSyncConfig({
+    const candidateCfg = {
       ...prevCfg,
       owner,
       repo,
       token,
       pendingPush: false
-    });
+    };
     const btn = $("btn-welcome-gh-connect");
     btn.disabled = true;
     try {
-      const res = await syncWithGitHub(null, { pushIfChanged: false });
+      const res = await syncWithGitHub(null, {
+        pushIfChanged: false,
+        configOverride: candidateCfg,
+        persistConfig: false
+      });
       if (res.offline) {
         showToast("Sin conexión a Internet para conectar con GitHub");
         return;
       }
+      saveGitHubSyncConfig({
+        ...candidateCfg,
+        lastSyncAt: res.lastSyncAt || new Date().toISOString(),
+        pendingPush: false
+      });
       if (res.state) {
         appState = res.state;
         saveState(appState);
@@ -2070,6 +2099,8 @@ function initEvents() {
 
   $("form-gh-sync").addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (isGhSyncing) return;
+
     const prevCfg = loadGitHubSyncConfig();
     const owner = $("gh-owner").value.trim() || prevCfg.owner;
     const repo = $("gh-repo").value.trim() || prevCfg.repo;
@@ -2080,15 +2111,74 @@ function initEvents() {
       showToast("Ingresá usuario, repositorio y token");
       return;
     }
+    if (token.length < 20) {
+      showToast("El token parece incompleto (mínimo 20 caracteres). Revisá que lo hayas copiado entero.");
+      return;
+    }
 
-    saveGitHubSyncConfig({
+    const candidateCfg = {
       ...prevCfg,
       owner,
       repo,
       token
-    });
+    };
+
+    const btn = $("btn-gh-sync-save");
+    btn.disabled = true;
+    isGhSyncing = true;
     updateSyncStatusUI();
-    await runAutoGitHubSync({ silent: false, pushIfChanged: true });
+
+    try {
+      const res = await syncWithGitHub(appState, {
+        pushIfChanged: true,
+        configOverride: candidateCfg,
+        persistConfig: false
+      });
+
+      isGhSyncing = false;
+
+      if (res.skippedDemo) {
+        updateSyncStatusUI();
+        showToast("En Modo Demo no se sincroniza con GitHub");
+        return;
+      }
+
+      if (res.offline) {
+        if (prevCfg.token) {
+          saveGitHubSyncConfig({
+            ...candidateCfg,
+            pendingPush: true
+          });
+          updateSyncStatusUI();
+          showToast("Sin conexión: configuración guardada para sincronizar luego");
+        } else {
+          updateSyncStatusUI("Sin conexión para verificar el token");
+          showToast("Sin conexión a Internet para verificar el token");
+        }
+        return;
+      }
+
+      saveGitHubSyncConfig({
+        ...candidateCfg,
+        lastSyncAt: res.lastSyncAt || new Date().toISOString(),
+        pendingPush: false
+      });
+
+      if (res.synced && res.state && res.changedLocal) {
+        appState = res.state;
+        saveState(appState);
+        showWelcomeOrApp();
+      }
+      updateSyncStatusUI();
+      showToast(res.pushed ? "Conectado y sincronizado con GitHub" : "Conectado · Todo al día con GitHub");
+    } catch (err) {
+      isGhSyncing = false;
+      console.error("[github-sync] Error al guardar configuración de GitHub:", err);
+      updateSyncStatusUI(err?.message || "Error al sincronizar");
+      showToast(err?.message || "No se pudo conectar con GitHub");
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   $("btn-gh-sync-now").addEventListener("click", () => {
